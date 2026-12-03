@@ -32,11 +32,12 @@ pick rooms / mode / passes on one card, and follow every robot with a live, lear
 4. Fine-tune rooms, floors, icons and mapping in the **Vacuum Assistant** sidebar panel (admin only).
 
 The card is loaded automatically (no Lovelace resource needed). Add it from the dashboard card picker
-and configure it in the visual editor (title, robot rows on/off, a picture per robot), or in YAML:
+and configure it in the visual editor (title, layout, robot rows on/off, a picture per robot), or in YAML:
 
 ```yaml
 type: custom:vacuum-assistant-card
 title: Cleaning
+layout: auto                 # auto | mobile | desktop (auto: mobile below 600 px card width)
 robots:                      # optional pictures, keyed by vacuum entity
   vacuum.valetudo_downstairs:
     image: /local/robots/downstairs.png

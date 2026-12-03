@@ -12,6 +12,7 @@ const MODES = [
   { id: "vacuum_and_mop", label: "Vac + Mop", icon: "mdi:layers-triple-outline" },
   { id: "vacuum_then_mop", label: "Vac → Mop", icon: "mdi:arrow-right-bold-outline" },
 ];
+const MOBILE_BREAKPOINT = 600; // card width in px, used by layout: auto
 const MODE_LABEL = Object.fromEntries(MODES.map((m) => [m.id, m.label]));
 
 const STATE_INFO = {
@@ -245,10 +246,25 @@ class VacuumAssistantCard extends HTMLElement {
   connectedCallback() {
     if (this._hass) this._subscribe();
     this._timer = setInterval(() => this._tick(), 1000);
+    this._resize = new ResizeObserver(() => {
+      const before = this._layout();
+      this._width = this.clientWidth;
+      if (this._layout() !== before) this._render();
+    });
+    this._resize.observe(this);
+  }
+
+  /** "mobile" or "desktop": from the config, or (auto) from the card's own width. */
+  _layout() {
+    const wanted = this._config?.layout || "auto";
+    if (wanted === "mobile" || wanted === "desktop") return wanted;
+    return (this._width || this.clientWidth || 0) < MOBILE_BREAKPOINT ? "mobile" : "desktop";
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    if (this._resize) this._resize.disconnect();
+    this._resize = null;
     if (this._unsub) this._unsub();
     this._unsub = null;
     this._closeModal();
@@ -370,6 +386,9 @@ class VacuumAssistantCard extends HTMLElement {
       root.querySelector(".modal-host").addEventListener("click", (e) => this._onClick(e));
     }
     const content = root.querySelector(".content");
+    const layout = this._layout();
+    content.className = `content ${layout}`;
+    root.querySelector(".modal-host").className = `modal-host ${layout}`;
     const s = this._state;
     if (!s) {
       const err = this._store?.error;
@@ -380,9 +399,13 @@ class VacuumAssistantCard extends HTMLElement {
     content.innerHTML = `
       ${this._renderHeader(s)}
       ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}
-      ${this._renderRooms(s)}
-      ${this._renderControls(s)}
-      ${this._config.show_robots === false ? "" : this._renderRobots(s)}`;
+      <div class="layout">
+        <div class="col-rooms">${this._renderRooms(s)}</div>
+        <div class="col-side">
+          ${this._renderControls(s)}
+          ${this._config.show_robots === false ? "" : this._renderRobots(s)}
+        </div>
+      </div>`;
     this._tick();
   }
 
@@ -627,6 +650,19 @@ class VacuumAssistantCardEditor extends HTMLElement {
   _schema() {
     return [
       { name: "title", selector: { text: {} } },
+      {
+        name: "layout",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: [
+              { value: "auto", label: "Auto (based on card width)" },
+              { value: "mobile", label: "Mobile" },
+              { value: "desktop", label: "Desktop" },
+            ],
+          },
+        },
+      },
       { name: "show_robots", selector: { boolean: {} } },
       ...this._robots.map((r) => ({ name: `image__${r.entity_id}`, selector: { text: {} } })),
     ];
@@ -635,6 +671,7 @@ class VacuumAssistantCardEditor extends HTMLElement {
   _data() {
     const data = {
       title: this._config.title ?? "Cleaning",
+      layout: this._config.layout || "auto",
       show_robots: this._config.show_robots !== false,
     };
     for (const r of this._robots) {
@@ -645,6 +682,7 @@ class VacuumAssistantCardEditor extends HTMLElement {
 
   _label(schema) {
     if (schema.name === "title") return "Title";
+    if (schema.name === "layout") return "Optimized for";
     if (schema.name === "show_robots") return "Show robots (status, countdown, map & stats)";
     const entity = schema.name.slice("image__".length);
     const robot = this._robots.find((r) => r.entity_id === entity);
@@ -674,6 +712,8 @@ class VacuumAssistantCardEditor extends HTMLElement {
 
   _changed(value) {
     const config = { ...this._config, title: value.title };
+    if (value.layout && value.layout !== "auto") config.layout = value.layout;
+    else delete config.layout;
     if (value.show_robots === false) config.show_robots = false;
     else delete config.show_robots;
     const robots = { ...(this._config.robots || {}) };
@@ -690,6 +730,37 @@ class VacuumAssistantCardEditor extends HTMLElement {
 }
 
 const CARD_CSS = `
+  /* ---- desktop: rooms on the left, controls + robots on the right ---- */
+  .desktop .layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 20px; align-items: start; }
+  .desktop .col-side { position: sticky; top: 8px; }
+  .desktop .controls { margin-top: 0; }
+  .desktop .rooms { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+  .desktop .room { padding: 14px 8px 10px; }
+  .desktop .room:not(:disabled):hover { border-color: var(--divider-color); }
+  .desktop .room.sel:not(:disabled):hover { border-color: var(--primary-color); }
+
+  /* ---- mobile: single column, big touch targets ---- */
+  .mobile.content { padding: 10px 12px 12px; }
+  .mobile .rooms { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
+  .mobile .room { padding: 8px 4px 6px; border-radius: 12px; min-height: 72px; }
+  .mobile .room .name { font-size: .8em; }
+  .mobile .icon-btn { padding: 10px; }
+  .mobile .seg:not(.small) { grid-template-columns: repeat(2, 1fr); }
+  .mobile .seg:not(.small) button { flex-direction: row; justify-content: center; gap: 6px; padding: 12px 4px;
+                                    font-size: .9em; border-bottom: 1px solid var(--divider-color); }
+  .mobile .seg:not(.small) button:nth-child(2n) { border-right: none; }
+  .mobile .seg:not(.small) button:nth-last-child(-n+2) { border-bottom: none; }
+  .mobile .seg.small { grid-template-columns: repeat(3, 52px); }
+  .mobile .seg.small button { padding: 12px 4px; }
+  .mobile .plan { flex-direction: column; gap: 0; margin-top: 4px; }
+  .mobile .start { position: sticky; bottom: 8px; z-index: 1; padding: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  .mobile .robots { margin-top: 12px; }
+  .mobile .job-actions .btn { flex: 1; justify-content: center; padding: 10px; }
+  .mobile .countdown { font-size: 1.4em; }
+  .mobile .header .title { font-size: 1.15em; }
+  .modal-host.mobile .modal { padding: 0; }
+  .modal-host.mobile .box { width: 100%; height: 100%; max-height: 100vh; border-radius: 0; }
+  .modal-host.mobile table { font-size: .8em; }
   .content { padding: 12px 16px 16px; }
   .pad { padding: 8px 0; }
   .header { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
