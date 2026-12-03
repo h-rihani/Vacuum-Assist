@@ -223,6 +223,10 @@ class VacuumAssistantCard extends HTMLElement {
     return { title: "Cleaning" };
   }
 
+  static getConfigElement() {
+    return document.createElement("vacuum-assistant-card-editor");
+  }
+
   setConfig(config) {
     this._config = { title: "Cleaning", robots: {}, ...config };
     this._render();
@@ -582,6 +586,106 @@ class VacuumAssistantCard extends HTMLElement {
       ${learnedRows ? `<table><tr><th>Room</th>${MODES.map((m) => `<th>${m.label}</th>`).join("")}</tr>${learnedRows}</table>` : `<div class="muted">No completed runs yet – estimates use room area.</div>`}
       <h3>Recent runs</h3>
       ${hist ? `<table><tr><th>When</th><th>Rooms</th><th>Mode</th><th>Took</th><th>Predicted</th></tr>${hist}</table>` : `<div class="muted">None yet.</div>`}`;
+  }
+}
+
+// ========================================================= CARD EDITOR ====
+class VacuumAssistantCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._robots = [];
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._update();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) {
+      // Robots come from the integration, so the editor lists the real ones.
+      this._unsub = getStore(hass).listen((state) => {
+        const robots = (state?.robots || []).map((r) => ({ entity_id: r.entity_id, name: r.name }));
+        if (JSON.stringify(robots) !== JSON.stringify(this._robots)) {
+          this._robots = robots;
+          this._update();
+        }
+      });
+    }
+    if (this._form) this._form.hass = hass;
+  }
+
+  disconnectedCallback() {
+    if (this._unsub) this._unsub();
+    this._unsub = null;
+  }
+
+  _schema() {
+    return [
+      { name: "title", selector: { text: {} } },
+      { name: "show_robots", selector: { boolean: {} } },
+      ...this._robots.map((r) => ({ name: `image__${r.entity_id}`, selector: { text: {} } })),
+    ];
+  }
+
+  _data() {
+    const data = {
+      title: this._config.title ?? "Cleaning",
+      show_robots: this._config.show_robots !== false,
+    };
+    for (const r of this._robots) {
+      data[`image__${r.entity_id}`] = this._config.robots?.[r.entity_id]?.image || "";
+    }
+    return data;
+  }
+
+  _label(schema) {
+    if (schema.name === "title") return "Title";
+    if (schema.name === "show_robots") return "Show robots (status, countdown, map & stats)";
+    const entity = schema.name.slice("image__".length);
+    const robot = this._robots.find((r) => r.entity_id === entity);
+    return `Picture for ${robot?.name || entity} (e.g. /local/robots/robot.png)`;
+  }
+
+  async _update() {
+    if (!this._hass) return;
+    if (!this._form) {
+      await customElements.whenDefined("ha-form");
+      if (this._form) return;
+      this.shadowRoot.innerHTML = `<div class="hint"></div>`;
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (s) => this._label(s);
+      this._form.addEventListener("value-changed", (ev) => this._changed(ev.detail.value));
+      this.shadowRoot.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = this._schema();
+    this._form.data = this._data();
+    const hint = this.shadowRoot.querySelector(".hint");
+    hint.textContent = this._robots.length
+      ? ""
+      : "Robot pictures can be set once robots are added to Vacuum Assistant.";
+    hint.style.cssText = this._robots.length ? "display:none" : "color:var(--secondary-text-color);padding-bottom:8px";
+  }
+
+  _changed(value) {
+    const config = { ...this._config, title: value.title };
+    if (value.show_robots === false) config.show_robots = false;
+    else delete config.show_robots;
+    const robots = { ...(this._config.robots || {}) };
+    for (const r of this._robots) {
+      const image = (value[`image__${r.entity_id}`] || "").trim();
+      if (image) robots[r.entity_id] = { ...(robots[r.entity_id] || {}), image };
+      else delete robots[r.entity_id];
+    }
+    if (Object.keys(robots).length) config.robots = robots;
+    else delete config.robots;
+    this._config = config;
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }
 }
 
@@ -1017,6 +1121,8 @@ const PANEL_CSS = `
 
 customElements.get("vacuum-assistant-card") || customElements.define("vacuum-assistant-card", VacuumAssistantCard);
 customElements.get("vacuum-assistant-panel") || customElements.define("vacuum-assistant-panel", VacuumAssistantPanel);
+customElements.get("vacuum-assistant-card-editor") ||
+  customElements.define("vacuum-assistant-card-editor", VacuumAssistantCardEditor);
 
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "vacuum-assistant-card")) {
@@ -1024,7 +1130,7 @@ if (!window.customCards.some((c) => c.type === "vacuum-assistant-card")) {
     type: "vacuum-assistant-card",
     name: "Vacuum Assistant",
     description: "Pick rooms, mode and passes, start/pause/stop Valetudo robots with live ETA.",
-    preview: false,
+    preview: true,
   });
 }
 console.info(`%c VACUUM-ASSISTANT %c ${VERSION} `, "background:#03a9f4;color:#fff", "");

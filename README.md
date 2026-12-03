@@ -31,7 +31,8 @@ pick rooms / mode / passes on one card, and follow every robot with a live, lear
    device info (editable; set username/password if Valetudo HTTP auth is on). You then map its segments.
 4. Fine-tune rooms, floors, icons and mapping in the **Vacuum Assistant** sidebar panel (admin only).
 
-The card is loaded automatically (no Lovelace resource needed). Add it to a dashboard:
+The card is loaded automatically (no Lovelace resource needed). Add it from the dashboard card picker
+and configure it in the visual editor (title, robot rows on/off, a picture per robot), or in YAML:
 
 ```yaml
 type: custom:vacuum-assistant-card
