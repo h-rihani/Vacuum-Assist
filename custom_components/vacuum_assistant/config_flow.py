@@ -51,7 +51,7 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
         return self.config_entry.runtime_data
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        options = ["add_robot", "map_segments", "remove_robot", "settings"]
+        options = ["add_robot", "robot_alias", "map_segments", "remove_robot", "settings"]
         if not self.manager.data["robots"]:
             options = ["add_robot", "settings"]
         return self.async_show_menu(step_id="init", menu_options=options)
@@ -200,6 +200,32 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
             data_schema=vol.Schema(schema),
             errors=errors,
             description_placeholders={"robot": robot["name"]},
+        )
+
+    # ----------------------------------------------------------- robot alias --
+    async def async_step_robot_alias(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            self._robot_id = user_input["robot_id"]
+            return await self.async_step_robot_alias_edit()
+        return self.async_show_form(step_id="robot_alias", data_schema=self._robot_selector_schema())
+
+    async def async_step_robot_alias_edit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        robot = self.manager.robot(self._robot_id)
+        if robot is None:
+            return self.async_abort(reason="unknown_robot")
+        if user_input is not None:
+            self.manager.set_robot_alias(self._robot_id, user_input.get("alias"))
+            return self.async_create_entry(data={})
+        return self.async_show_form(
+            step_id="robot_alias_edit",
+            data_schema=vol.Schema(
+                {vol.Optional("alias", description={"suggested_value": robot["name"]}): str}
+            ),
+            description_placeholders={"entity": robot["entity_id"]},
         )
 
     # --------------------------------------------------------- remove robot --

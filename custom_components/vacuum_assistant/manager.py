@@ -343,6 +343,21 @@ class VacuumAssistantManager:
         self._changed()
         return robot
 
+    def set_robot_alias(self, robot_id: str, alias: str | None) -> str:
+        """Rename a robot (the name shown on the card, panel and alerts).
+
+        An empty alias falls back to the Home Assistant entity name."""
+        robot = self.robot(robot_id)
+        if robot is None:
+            raise HomeAssistantError("Unknown robot")
+        alias = (alias or "").strip()
+        if not alias:
+            state = self.hass.states.get(robot["entity_id"])
+            alias = state.name if state else robot["entity_id"]
+        robot["name"] = alias
+        self._changed()
+        return alias
+
     def remove_robot(self, robot_id: str) -> None:
         self.data["robots"] = [r for r in self.data["robots"] if r["id"] != robot_id]
         self.runtime.pop(robot_id, None)

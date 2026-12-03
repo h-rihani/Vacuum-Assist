@@ -16,6 +16,7 @@
         "title": "Vacuum Assistant",
         "menu_options": {
           "add_robot": "Add a robot",
+          "robot_alias": "Rename a robot (alias)",
           "map_segments": "Map Valetudo segments to rooms",
           "remove_robot": "Remove a robot",
           "settings": "Settings"
@@ -30,7 +31,7 @@
         "title": "Connect to Valetudo",
         "description": "Valetudo address for {entity}. It was detected from the device info when possible. Username/password are only needed if Valetudo HTTP authentication is enabled.",
         "data": {
-          "name": "Display name",
+          "name": "Alias (name shown on the card)",
           "url": "Valetudo URL",
           "username": "Username",
           "password": "Password"
@@ -43,6 +44,15 @@
       "map_robot": {
         "title": "Map segments of {robot}",
         "description": "Choose which room each Valetudo segment belongs to. Several segments can go to the same room. \"New room\" creates a room that only exists in Vacuum Assistant. Tip: the sidebar panel shows the same mapping on the robot's map."
+      },
+      "robot_alias": {
+        "title": "Rename a robot",
+        "data": { "robot_id": "Robot" }
+      },
+      "robot_alias_edit": {
+        "title": "Robot alias",
+        "description": "Name used for {entity} on the card, in the panel and in notifications. Leave empty to use the Home Assistant entity name.",
+        "data": { "alias": "Alias" }
       },
       "remove_robot": {
         "title": "Remove a robot",
@@ -62,7 +72,8 @@
       "room_taken": "That room is already cleaned by another robot."
     },
     "abort": {
-      "no_segments": "Valetudo reported no segments for this robot. Create rooms in Valetudo first."
+      "no_segments": "Valetudo reported no segments for this robot. Create rooms in Valetudo first.",
+      "unknown_robot": "This robot no longer exists."
     }
   },
   "services": {
