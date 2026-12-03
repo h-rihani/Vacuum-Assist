@@ -49,6 +49,7 @@ from .const import (
 )
 from .job import EVENT_STUCK, EVENT_UNSTUCK, RESULT_COMPLETED, RESULT_FAILED, Job
 from .map_utils import normalize_map
+from .sanitize import sanitize_data, sanitize_history
 from .valetudo import (
     CAP_CURRENT_STATS,
     CAP_OPERATION_MODE,
@@ -66,6 +67,7 @@ from .valetudo import (
 _LOGGER = logging.getLogger(__name__)
 
 BUSY_STATES = (STATE_CLEANING, STATE_RETURNING, STATE_PAUSED, STATE_ERROR)
+STATUS_TIMEOUT = 5  # seconds, for the frequent status polls
 MAX_HISTORY_PER_ROBOT = 200
 
 
@@ -104,24 +106,21 @@ class VacuumAssistantManager:
         self._unsubs: list[Callable[[], None]] = []
         self._state_unsub: Callable[[], None] | None = None
         self._last_refresh = 0.0
+        self._refit_running: set[str] = set()
+        self._refit_dirty: set[str] = set()
+        self._tick_running = False
+        self._sync_locks: dict[str, asyncio.Lock] = {}
 
     # ======================================================================
     # lifecycle
     # ======================================================================
     async def async_load(self) -> None:
-        data = await self._store.async_load()
-        self.data = data or {}
-        self.data.setdefault("floors", [])
-        self.data.setdefault("rooms", [])
-        self.data.setdefault("robots", [])
-        self.data.setdefault("selection", {"rooms": [], "mode": MODE_VACUUM, "passes": 1})
-        self.data.setdefault("last_used", None)
-        self.data.setdefault(
-            "settings", {"notify_service": "", "completion_grace": DEFAULT_COMPLETION_GRACE}
-        )
-        self.data.setdefault("jobs", {})
-        self.data.setdefault("initialized", False)
-        self.history = (await self._history_store.async_load()) or {}
+        self.data, problems = sanitize_data(await self._store.async_load())
+        for problem in problems:
+            _LOGGER.warning("Stored data: %s", problem)
+        self.history, dropped = sanitize_history(await self._history_store.async_load())
+        if dropped:
+            _LOGGER.warning("Stored history: dropped %s invalid run record(s)", dropped)
 
         if not self.data["initialized"]:
             self.import_from_ha()
@@ -130,13 +129,17 @@ class VacuumAssistantManager:
 
         for rid, jd in self.data["jobs"].items():
             try:
-                self.jobs[rid] = Job.from_dict(jd)
-            except TypeError:
-                _LOGGER.warning("Dropping unreadable stored job for %s", rid)
+                job = Job.from_dict(jd)
+                if not isinstance(job.rooms, list) or not isinstance(job.created_at, (int, float)):
+                    raise TypeError("bad field types")
+                self.jobs[rid] = job
+            except (TypeError, ValueError) as err:
+                _LOGGER.warning("Dropping unreadable stored job for %s: %s", rid, err)
 
         for robot in self.data["robots"]:
             self._make_runtime(robot)
-        self._refit_all()
+        for robot in self.data["robots"]:
+            self._schedule_refit(robot["id"])
 
     async def async_run(self) -> None:
         self._track_entities()
@@ -343,6 +346,7 @@ class VacuumAssistantManager:
     def remove_robot(self, robot_id: str) -> None:
         self.data["robots"] = [r for r in self.data["robots"] if r["id"] != robot_id]
         self.runtime.pop(robot_id, None)
+        self._sync_locks.pop(robot_id, None)
         self.jobs.pop(robot_id, None)
         self.models.pop(robot_id, None)
         self.history.pop(robot_id, None)
@@ -376,7 +380,7 @@ class VacuumAssistantManager:
             robot["segment_map"][segment_id] = target
         else:
             robot["segment_map"].pop(segment_id, None)
-        self._refit(robot_id)
+        self._schedule_refit(robot_id)
         self._changed()
         return target
 
@@ -387,7 +391,7 @@ class VacuumAssistantManager:
             return_exceptions=True,
         )
         for robot in self.data["robots"]:
-            self._refit(robot["id"])
+            self._schedule_refit(robot["id"])
         self.notify()
 
     async def _async_refresh_robot(self, robot: dict) -> None:
@@ -418,11 +422,13 @@ class VacuumAssistantManager:
                 except ValetudoError:
                     pass
             try:
-                for seg in normalize_map(await client.map())["segments"]:
+                raw_map = await client.map()
+                normalized = await self.hass.async_add_executor_job(normalize_map, raw_map)
+                for seg in normalized["segments"]:
                     segments.setdefault(seg["id"], {"name": seg["name"]})["area_m2"] = seg[
                         "area_m2"
                     ]
-            except ValetudoError as err:
+            except (ValetudoError, ValueError, TypeError, KeyError) as err:
                 _LOGGER.debug("Map fetch failed for %s: %s", robot["name"], err)
             rt.segments = segments
             rt.online = True
@@ -620,6 +626,13 @@ class VacuumAssistantManager:
         Valetudo's status flag (RESUMABLE), battery and dock status come from
         the REST API; the HA entity state is the fallback when it's unreachable.
         """
+        # serialize per robot so an event-triggered sync and the tick never
+        # interleave their reads and writes of the same job
+        lock = self._sync_locks.setdefault(robot_id, asyncio.Lock())
+        async with lock:
+            await self._async_sync_job_locked(robot_id, notify)
+
+    async def _async_sync_job_locked(self, robot_id: str, notify: bool) -> None:
         job = self.jobs.get(robot_id)
         robot = self.robot(robot_id)
         rt = self.runtime.get(robot_id)
@@ -627,7 +640,9 @@ class VacuumAssistantManager:
             return
         if CAP_CURRENT_STATS in rt.capabilities:
             try:
-                area = stat_value(await rt.client.current_stats(), "area")
+                area = stat_value(
+                    await rt.client.current_stats(timeout=STATUS_TIMEOUT), "area"
+                )
                 if area is not None:
                     job.update_area(area / 10000)
             except ValetudoError:
@@ -638,7 +653,7 @@ class VacuumAssistantManager:
         resumable: bool | None = None
         dock_busy = False
         try:
-            status = parse_attributes(await rt.client.state_attributes())
+            status = parse_attributes(await rt.client.state_attributes(timeout=STATUS_TIMEOUT))
         except ValetudoError:
             status = None
         if status and status["value"]:
@@ -684,13 +699,28 @@ class VacuumAssistantManager:
                 _LOGGER.warning("Stuck notification via %s failed: %s", service, err)
 
     async def _async_tick(self, _now: Any = None) -> None:
+        # The interval timer does not wait for us: never run two ticks at once
+        # (a slow or offline robot would otherwise stack them up).
+        if self._tick_running:
+            return
+        self._tick_running = True
+        try:
+            await self._async_tick_inner()
+        except Exception:  # noqa: BLE001 - keep the timer alive whatever happens
+            _LOGGER.exception("Periodic update failed")
+        finally:
+            self._tick_running = False
+
+    async def _async_tick_inner(self) -> None:
         now = time.time()
         changed = False
         if now - self._last_refresh > REFRESH_INTERVAL and not self.jobs:
             await self.async_refresh_robots()
         grace = float(self.data["settings"].get("completion_grace", DEFAULT_COMPLETION_GRACE))
-        for robot_id, job in list(self.jobs.items()):
-            await self._async_sync_job(robot_id)
+        jobs = list(self.jobs.items())
+        # robots are polled in parallel; one slow robot doesn't delay the others
+        await asyncio.gather(*(self._async_sync_job(rid) for rid, _ in jobs), return_exceptions=True)
+        for robot_id, job in jobs:
             if self.jobs.get(robot_id) is not job:
                 continue
             result = job.tick(time.time(), grace, START_TIMEOUT)
@@ -729,7 +759,7 @@ class VacuumAssistantManager:
         )
         del records[:-MAX_HISTORY_PER_ROBOT]
         self._save_history()
-        self._refit(job.robot_id)
+        self._schedule_refit(job.robot_id)
 
     # ======================================================================
     # prediction
@@ -743,19 +773,43 @@ class VacuumAssistantManager:
             priors[room_id] = area * rate if area else DEFAULT_ROOM_SECONDS
         return priors
 
-    def _refit(self, robot_id: str) -> None:
-        records = [predictor.RunRecord.from_dict(r) for r in self.history.get(robot_id, [])]
-        modes = {r.mode for r in records} | set(MODES)
-        self.models[robot_id] = predictor.fit_robot(
-            records,
-            {m: self._priors(robot_id, m) for m in modes},
-            DEFAULT_OVERHEAD_SECONDS,
-            DEFAULT_PASS_FACTOR,
+    def _schedule_refit(self, robot_id: str) -> None:
+        """Refit a robot's prediction model in the executor (CPU-bound work
+        must not run on HA's event loop). Calls made while a refit is running
+        are coalesced into one more pass."""
+        if robot_id in self._refit_running:
+            self._refit_dirty.add(robot_id)
+            return
+        self._refit_running.add(robot_id)
+        self.hass.async_create_background_task(
+            self._async_refit(robot_id), f"{DOMAIN} refit {robot_id}"
         )
 
-    def _refit_all(self) -> None:
-        for robot in self.data["robots"]:
-            self._refit(robot["id"])
+    async def _async_refit(self, robot_id: str) -> None:
+        try:
+            while True:
+                self._refit_dirty.discard(robot_id)
+                # inputs are built on the loop (fresh objects), so the executor
+                # thread never touches shared state
+                records = [predictor.RunRecord.from_dict(r) for r in self.history.get(robot_id, [])]
+                modes = {r.mode for r in records} | set(MODES)
+                priors = {m: self._priors(robot_id, m) for m in modes}
+                model = await self.hass.async_add_executor_job(
+                    predictor.fit_robot,
+                    records,
+                    priors,
+                    DEFAULT_OVERHEAD_SECONDS,
+                    DEFAULT_PASS_FACTOR,
+                )
+                if self.robot(robot_id) is not None:
+                    self.models[robot_id] = model
+                if robot_id not in self._refit_dirty:
+                    break
+        except Exception:  # noqa: BLE001 - never let a bad fit break the integration
+            _LOGGER.exception("Prediction refit failed for %s", robot_id)
+        finally:
+            self._refit_running.discard(robot_id)
+        self.notify()
 
     # ======================================================================
     # public views
@@ -851,7 +905,8 @@ class VacuumAssistantManager:
         if not rt or not robot:
             raise HomeAssistantError("Unknown robot")
         try:
-            data = normalize_map(await rt.client.map())
+            raw_map = await rt.client.map()
+            data = await self.hass.async_add_executor_job(normalize_map, raw_map)
         except ValetudoError as err:
             raise HomeAssistantError(str(err)) from err
         for seg in data["segments"]:

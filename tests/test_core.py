@@ -81,3 +81,26 @@ def test_recharge_heuristic_without_flag():
     assert job.tick(1100 + 599, grace=120, start_timeout=180) is None
     assert job.tick(1100 + 600, grace=120, start_timeout=180) == RESULT_COMPLETED
     assert job.duration == 1000                           # charging excluded
+
+
+def test_sanitize_drops_broken_entries_instead_of_failing():
+    from custom_components.vacuum_assistant.sanitize import sanitize_data, sanitize_history
+
+    data, problems = sanitize_data(
+        {
+            "rooms": [{"id": "k", "name": "Kitchen"}, "garbage", {"name": "no id"}],
+            "robots": [{"id": "r", "entity_id": "vacuum.x", "url": "http://x",
+                        "segment_map": {"1": "k", "2": "missing-room"}}],
+            "selection": {"rooms": ["k", "zzz"], "mode": "bogus", "passes": 9},
+            "jobs": {"r": {}, "unknown-robot": {}},
+        }
+    )
+    assert [r["id"] for r in data["rooms"]] == ["k"]
+    assert data["robots"][0]["segment_map"] == {"1": "k"}
+    assert data["selection"] == {"rooms": ["k"], "mode": "vacuum", "passes": 1}
+    assert list(data["jobs"]) == ["r"]
+    assert problems
+    assert sanitize_data("not a dict")[0]["rooms"] == []
+    history, dropped = sanitize_history({"r": [{"rooms": ["k"], "mode": "vacuum", "passes": 1,
+                                                "duration": 600}, {"duration": "x"}]})
+    assert len(history["r"]) == 1 and dropped == 1

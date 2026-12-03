@@ -34,11 +34,14 @@ class ValetudoClient:
         self._auth = aiohttp.BasicAuth(username, password or "") if username else None
         self._timeout = aiohttp.ClientTimeout(total=timeout)
 
-    async def _request(self, method: str, path: str, payload: Any = None) -> Any:
+    async def _request(
+        self, method: str, path: str, payload: Any = None, timeout: float | None = None
+    ) -> Any:
         url = f"{self._base}/api/v2{path}"
+        client_timeout = aiohttp.ClientTimeout(total=timeout) if timeout else self._timeout
         try:
             async with self._session.request(
-                method, url, json=payload, auth=self._auth, timeout=self._timeout
+                method, url, json=payload, auth=self._auth, timeout=client_timeout
             ) as resp:
                 if resp.status >= 400:
                     text = await resp.text()
@@ -59,8 +62,8 @@ class ValetudoClient:
     async def map(self) -> dict:
         return await self._request("GET", "/robot/state/map")
 
-    async def state_attributes(self) -> list[dict]:
-        return await self._request("GET", "/robot/state/attributes")
+    async def state_attributes(self, timeout: float | None = None) -> list[dict]:
+        return await self._request("GET", "/robot/state/attributes", timeout=timeout)
 
     # --- segments ---------------------------------------------------------
     async def segments(self) -> list[dict]:
@@ -99,14 +102,18 @@ class ValetudoClient:
     async def total_stats(self) -> list[dict]:
         return await self._request("GET", f"/robot/capabilities/{CAP_TOTAL_STATS}")
 
-    async def current_stats(self) -> list[dict]:
-        return await self._request("GET", f"/robot/capabilities/{CAP_CURRENT_STATS}")
+    async def current_stats(self, timeout: float | None = None) -> list[dict]:
+        return await self._request(
+            "GET", f"/robot/capabilities/{CAP_CURRENT_STATS}", timeout=timeout
+        )
 
 
 def stat_value(stats: list[dict] | None, kind: str) -> float | None:
     """Pick a value (e.g. 'area' in cm2, 'time' in s) out of a stats list."""
-    for item in stats or []:
-        if item.get("type") == kind:
+    if not isinstance(stats, list):
+        return None
+    for item in stats:
+        if isinstance(item, dict) and item.get("type") == kind:
             try:
                 return float(item.get("value"))
             except (TypeError, ValueError):
@@ -118,13 +125,18 @@ def parse_attributes(attrs: list[dict] | None) -> dict:
     """Extract status value/flag, battery level and dock status from
     ``/robot/state/attributes``."""
     out: dict = {"value": None, "flag": None, "battery": None, "dock": None}
-    for attr in attrs or []:
+    if not isinstance(attrs, list):
+        return out
+    for attr in attrs:
+        if not isinstance(attr, dict):
+            continue
         cls = attr.get("__class")
         if cls == "StatusStateAttribute" and out["value"] is None:
             out["value"] = attr.get("value")
             out["flag"] = attr.get("flag")
         elif cls == "BatteryStateAttribute" and out["battery"] is None:
-            out["battery"] = attr.get("level")
+            level = attr.get("level")
+            out["battery"] = level if isinstance(level, (int, float)) else None
         elif cls == "DockStatusStateAttribute" and out["dock"] is None:
             out["dock"] = attr.get("value")
     return out
