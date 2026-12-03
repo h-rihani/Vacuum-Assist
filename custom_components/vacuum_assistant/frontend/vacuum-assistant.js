@@ -750,17 +750,36 @@ class VacuumAssistantCardEditor extends HTMLElement {
       this.shadowRoot.innerHTML = `<div class="hint"></div>`;
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => this._label(s);
-      this._form.addEventListener("value-changed", (ev) => this._changed(ev.detail.value));
+      this._form.addEventListener("value-changed", (ev) => this._onValue(ev.detail.value));
+      // text fields are saved when they lose focus, not on every keystroke
+      this._form.addEventListener("focusout", () => this._commit());
       this.shadowRoot.appendChild(this._form);
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._form.data = this._data();
+    this._form.data = this._pending || this._data();
     const hint = this.shadowRoot.querySelector(".hint");
     hint.textContent = this._robots.length
       ? ""
       : "Robot pictures can be set once robots are added to Vacuum Assistant.";
     hint.style.cssText = this._robots.length ? "display:none" : "color:var(--secondary-text-color);padding-bottom:8px";
+  }
+
+  /** Buffer edits; dropdowns and toggles apply at once, text waits for blur. */
+  _onValue(value) {
+    const before = this._pending || this._data();
+    this._pending = value;
+    this._form.data = value; // keep the form showing what was typed
+    const isText = (key) => key === "title" || key.startsWith("image__");
+    const keys = new Set([...Object.keys(before), ...Object.keys(value)]);
+    if ([...keys].some((k) => !isText(k) && before[k] !== value[k])) this._commit();
+  }
+
+  _commit() {
+    if (!this._pending) return;
+    const value = this._pending;
+    this._pending = null;
+    if (JSON.stringify(value) !== JSON.stringify(this._data())) this._changed(value);
   }
 
   _changed(value) {
