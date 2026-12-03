@@ -192,6 +192,94 @@ function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
   };
 }
 
+// ------------------------------------------------------- floor grids ----
+const OTHER_FLOOR = "_other"; // layout key for rooms without a (known) floor
+const MAX_GRID_COLUMNS = 12;
+
+/** Rooms grouped by floor, in display order. Shared by the card and its editor. */
+function floorGroups(state) {
+  const groups = [];
+  const floorIds = new Set(state.floors.map((f) => f.id));
+  for (const f of state.floors) {
+    groups.push({ key: f.id, id: f.id, name: f.name, rooms: state.rooms.filter((r) => r.floor_id === f.id) });
+  }
+  const other = state.rooms.filter((r) => !r.floor_id || !floorIds.has(r.floor_id));
+  if (other.length) groups.push({ key: OTHER_FLOOR, id: "", name: state.floors.length ? "Other" : "", rooms: other });
+  return groups.filter((g) => g.rooms.length);
+}
+
+/** Smallest row count that gives every room at least one cell. */
+function minRows(columns, roomCount) {
+  return Math.max(1, Math.ceil(roomCount / Math.max(1, columns)));
+}
+
+/**
+ * Turn a stored floor layout into a valid grid for the given rooms:
+ * columns 1..12, at least one cell per room (rows grow if needed), tiles
+ * clamped to the grid, no overlaps, unknown rooms dropped, missing rooms
+ * placed in the first free cells. `priorityId` keeps its spot when tiles
+ * collide (the tile the user just moved/resized); others make way.
+ */
+function resolveGrid(layout, roomIds, priorityId = null) {
+  const columns = Math.min(MAX_GRID_COLUMNS, Math.max(1, Math.floor(Number(layout?.columns)) || 4));
+  let rows = Math.max(Math.floor(Number(layout?.rows)) || 1, minRows(columns, roomIds.length));
+  const stored = layout?.tiles || {};
+  const occupied = new Set();
+  const cellsOf = (t) => {
+    const out = [];
+    for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) out.push(`${x},${y}`);
+    return out;
+  };
+  const fits = (t) =>
+    t.x >= 0 && t.y >= 0 && t.x + t.w <= columns && t.y + t.h <= rows && cellsOf(t).every((c) => !occupied.has(c));
+  const findFree = (w, h) => {
+    for (let y = 0; y + h <= rows; y++) {
+      for (let x = 0; x + w <= columns; x++) if (fits({ x, y, w, h })) return { x, y, w, h };
+    }
+    return null;
+  };
+  const tiles = {};
+  const pending = [];
+  const order = priorityId && roomIds.includes(priorityId) ? [priorityId, ...roomIds.filter((id) => id !== priorityId)] : roomIds;
+  for (const id of order) {
+    const s = stored[id];
+    const t = s && {
+      x: Math.floor(Number(s.x)),
+      y: Math.floor(Number(s.y)),
+      w: Math.min(columns, Math.max(1, Math.floor(Number(s.w)) || 1)),
+      h: Math.max(1, Math.floor(Number(s.h)) || 1),
+    };
+    if (t && Number.isFinite(t.x) && Number.isFinite(t.y) && fits(t)) {
+      cellsOf(t).forEach((c) => occupied.add(c));
+      tiles[id] = t;
+    } else {
+      pending.push(id);
+    }
+  }
+  for (const id of pending) {
+    const s = stored[id];
+    const w = Math.min(columns, Math.max(1, Math.floor(Number(s?.w)) || 1));
+    const h = Math.max(1, Math.floor(Number(s?.h)) || 1);
+    let t = findFree(w, h) || findFree(1, 1);
+    while (!t) {
+      rows += 1; // only when big tiles leave no single free cell
+      t = findFree(1, 1);
+    }
+    cellsOf(t).forEach((c) => occupied.add(c));
+    tiles[id] = t;
+  }
+  return { columns, rows, tiles };
+}
+
+/** Inline style for a grid container with square cells. */
+function gridStyle(columns, rows) {
+  return `grid-template-columns:repeat(${columns},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr));aspect-ratio:${columns}/${rows}`;
+}
+
+function tileStyle(t) {
+  return `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}`;
+}
+
 const BASE_CSS = `
   :host { display: block; }
   * { box-sizing: border-box; }
@@ -483,31 +571,38 @@ class VacuumAssistantCard extends HTMLElement {
     }
     const selected = new Set(s.selection.rooms);
     const multiRobot = s.robots.length > 1;
-    const groups = [];
-    const floorIds = new Set(s.floors.map((f) => f.id));
-    for (const f of s.floors) groups.push({ id: f.id, name: f.name, rooms: s.rooms.filter((r) => r.floor_id === f.id) });
-    const other = s.rooms.filter((r) => !r.floor_id || !floorIds.has(r.floor_id));
-    if (other.length) groups.push({ id: "", name: s.floors.length ? "Other" : "", rooms: other });
-    return groups
-      .filter((g) => g.rooms.length)
-      .map(
-        (g) => `<div class="floor">
+    const layoutKey = this._layout(); // "mobile" | "desktop"
+    const roomButton = (room, tile) => {
+      const robot = this._robot(room.robot_id);
+      const busy = robot?.busy;
+      const running = robot?.job?.rooms.includes(room.id);
+      // bigger tiles get bigger icons
+      const iconSize = tile ? Math.min(64, 30 + 12 * (Math.min(tile.w, tile.h) - 1)) : 30;
+      return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""}"
+          data-action="room" data-id="${esc(room.id)}" ${busy ? "disabled" : ""}
+          ${tile ? `style="${tileStyle(tile)}"` : ""}
+          title="${busy ? `${esc(robot.name)} is busy` : esc(room.name)}">
+        ${iconHtml(room, iconSize)}
+        <span class="name">${esc(room.name)}</span>
+        ${multiRobot && robot ? `<span class="robot-tag">${esc(robot.name)}</span>` : ""}
+      </button>`;
+    };
+    return floorGroups(s)
+      .map((g) => {
+        const layout = this._config.floor_layouts?.[g.key]?.[layoutKey];
+        let body;
+        if (layout) {
+          const grid = resolveGrid(layout, g.rooms.map((r) => r.id));
+          body = `<div class="rooms grid" style="${gridStyle(grid.columns, grid.rows)}">${g.rooms
+            .map((room) => roomButton(room, grid.tiles[room.id]))
+            .join("")}</div>`;
+        } else {
+          body = `<div class="rooms">${g.rooms.map((room) => roomButton(room, null)).join("")}</div>`;
+        }
+        return `<div class="floor">
           ${g.name ? `<button class="floor-title" data-action="floor" data-id="${esc(g.id)}">${esc(g.name)}</button>` : ""}
-          <div class="rooms">${g.rooms
-            .map((room) => {
-              const robot = this._robot(room.robot_id);
-              const busy = robot?.busy;
-              const running = robot?.job?.rooms.includes(room.id);
-              return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""}"
-                  data-action="room" data-id="${esc(room.id)}" ${busy ? "disabled" : ""}
-                  title="${busy ? `${esc(robot.name)} is busy` : esc(room.name)}">
-                ${iconHtml(room, 30)}
-                <span class="name">${esc(room.name)}</span>
-                ${multiRobot && robot ? `<span class="robot-tag">${esc(robot.name)}</span>` : ""}
-              </button>`;
-            })
-            .join("")}</div></div>`
-      )
+          ${body}</div>`;
+      })
       .join("");
   }
 
@@ -672,6 +767,9 @@ class VacuumAssistantCardEditor extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._config = {};
     this._robots = [];
+    this._state = null;
+    this._editMode = "desktop";
+    this._drag = false;
   }
 
   setConfig(config) {
@@ -685,6 +783,12 @@ class VacuumAssistantCardEditor extends HTMLElement {
     if (first) {
       // Robots come from the integration, so the editor lists the real ones.
       this._unsub = getStore(hass).listen((state) => {
+        const roomsKey = state ? JSON.stringify([state.floors, state.rooms]) : "";
+        if (roomsKey !== this._roomsKey) {
+          this._roomsKey = roomsKey;
+          this._state = state;
+          this._renderLayouts();
+        }
         const robots = (state?.robots || []).map((r) => ({ entity_id: r.entity_id, name: r.name }));
         if (JSON.stringify(robots) !== JSON.stringify(this._robots)) {
           this._robots = robots;
@@ -698,6 +802,183 @@ class VacuumAssistantCardEditor extends HTMLElement {
   disconnectedCallback() {
     if (this._unsub) this._unsub();
     this._unsub = null;
+    this._hass = null; // resubscribe when HA hands us hass again
+  }
+
+  // ------------------------------------------------------ floor layouts ---
+  // Stored as config.floor_layouts[floorKey][mobile|desktop] =
+  //   { columns, rows, tiles: { roomId: { x, y, w, h } } }
+
+  _floorLayout(key) {
+    return this._config.floor_layouts?.[key]?.[this._editMode];
+  }
+
+  _setFloorLayout(key, layout) {
+    this._commit(); // flush a pending text edit first
+    const all = { ...(this._config.floor_layouts || {}) };
+    const floor = { ...(all[key] || {}) };
+    if (layout) floor[this._editMode] = layout;
+    else delete floor[this._editMode];
+    if (Object.keys(floor).length) all[key] = floor;
+    else delete all[key];
+    const config = { ...this._config };
+    if (Object.keys(all).length) config.floor_layouts = all;
+    else delete config.floor_layouts;
+    this._config = config;
+    this._renderLayouts();
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+
+  _renderLayouts() {
+    const host = this.shadowRoot.querySelector(".layouts");
+    if (!host || this._drag) return; // never rebuild under a dragging finger
+    const groups = this._state ? floorGroups(this._state) : [];
+    if (!groups.length) {
+      host.innerHTML = `<h3>Floor layouts</h3><div class="muted">Map rooms in the Vacuum Assistant panel to arrange them here.</div>`;
+      return;
+    }
+    const mode = this._editMode;
+    host.innerHTML = `
+      <h3>Floor layouts</h3>
+      <div class="muted">Arrange each floor's area buttons on a grid. Drag a tile to move it, drag its corner to resize it.
+        Mobile and desktop have separate grids; floors without one use the automatic layout.</div>
+      <div class="modes">
+        <button class="${mode === "desktop" ? "on" : ""}" data-act="mode" data-mode="desktop">Desktop</button>
+        <button class="${mode === "mobile" ? "on" : ""}" data-act="mode" data-mode="mobile">Mobile</button>
+      </div>
+      ${groups
+        .map((g) => {
+          const layout = this._floorLayout(g.key);
+          const ids = g.rooms.map((r) => r.id);
+          const head = `<div class="fhead">
+            <b>${esc(g.name || "Rooms")}</b>
+            <label><input type="checkbox" data-act="toggle" data-floor="${esc(g.key)}" ${layout ? "checked" : ""}> Custom grid</label>`;
+          if (!layout) return `<div class="fblock">${head}</div></div>`;
+          const grid = resolveGrid(layout, ids);
+          const cells = [];
+          for (let y = 0; y < grid.rows; y++) {
+            for (let x = 0; x < grid.columns; x++) cells.push(`<div class="cell" style="grid-column:${x + 1};grid-row:${y + 1}"></div>`);
+          }
+          const tiles = g.rooms
+            .map((r) => {
+              const t = grid.tiles[r.id];
+              return `<div class="etile" data-floor="${esc(g.key)}" data-room="${esc(r.id)}" style="${tileStyle(t)}">
+                ${iconHtml(r, 22)}<span>${esc(r.name)}</span><div class="handle" title="Drag to resize"></div></div>`;
+            })
+            .join("");
+          return `<div class="fblock">${head}
+              <span class="spacer"></span>
+              <label>Columns <input type="number" min="1" max="${MAX_GRID_COLUMNS}" value="${grid.columns}" data-act="cols" data-floor="${esc(g.key)}"></label>
+              <label>Rows <input type="number" min="${minRows(grid.columns, ids.length)}" value="${grid.rows}" data-act="rows" data-floor="${esc(g.key)}"></label>
+              <button class="link" data-act="reset" data-floor="${esc(g.key)}">Reset</button>
+            </div>
+            <div class="egrid" data-floor="${esc(g.key)}" style="${gridStyle(grid.columns, grid.rows)}">${cells.join("")}${tiles}</div>
+            <div class="muted small">${ids.length} area${ids.length > 1 ? "s" : ""}: at least ${minRows(grid.columns, ids.length)} row(s) with ${grid.columns} column(s).</div>
+          </div>`;
+        })
+        .join("")}`;
+  }
+
+  _groupFor(key) {
+    return (this._state ? floorGroups(this._state) : []).find((g) => g.key === key);
+  }
+
+  _onLayoutClick(ev) {
+    const el = ev.composedPath().find((n) => n.dataset && n.dataset.act);
+    if (!el) return;
+    const key = el.dataset.floor;
+    if (el.dataset.act === "mode") {
+      this._editMode = el.dataset.mode;
+      this._renderLayouts();
+    } else if (el.dataset.act === "reset") {
+      const g = this._groupFor(key);
+      if (g) this._setFloorLayout(key, this._defaultLayout(g));
+    }
+  }
+
+  _defaultLayout(group) {
+    const columns = Math.min(this._editMode === "mobile" ? 4 : 6, Math.max(1, group.rooms.length));
+    return resolveGrid({ columns, rows: 1, tiles: {} }, group.rooms.map((r) => r.id));
+  }
+
+  _onLayoutChange(ev) {
+    const el = ev.composedPath()[0];
+    const { act, floor: key } = el.dataset || {};
+    const g = key && this._groupFor(key);
+    if (!g) return;
+    const ids = g.rooms.map((r) => r.id);
+    if (act === "toggle") {
+      this._setFloorLayout(key, el.checked ? this._defaultLayout(g) : null);
+      return;
+    }
+    const current = resolveGrid(this._floorLayout(key), ids);
+    if (act === "cols") {
+      const columns = Math.min(MAX_GRID_COLUMNS, Math.max(1, Math.floor(Number(el.value)) || 1));
+      // fewer columns: rows grow so every area keeps at least one cell
+      this._setFloorLayout(key, resolveGrid({ ...current, columns, rows: Math.max(current.rows, minRows(columns, ids.length)) }, ids));
+    } else if (act === "rows") {
+      const rows = Math.max(minRows(current.columns, ids.length), Math.floor(Number(el.value)) || 1);
+      this._setFloorLayout(key, resolveGrid({ ...current, rows }, ids));
+    }
+  }
+
+  // --- drag to move / drag the corner to resize (mouse, pen and touch) ---
+  _onPointerDown(ev) {
+    const tile = ev.composedPath().find((n) => n.classList && n.classList.contains("etile"));
+    if (!tile || ev.button > 0) return;
+    const key = tile.dataset.floor;
+    const g = this._groupFor(key);
+    const gridEl = tile.parentElement;
+    if (!g || !gridEl) return;
+    ev.preventDefault();
+    const ids = g.rooms.map((r) => r.id);
+    const grid = resolveGrid(this._floorLayout(key), ids);
+    const id = tile.dataset.room;
+    const start = grid.tiles[id];
+    const resizing = ev.composedPath().some((n) => n.classList && n.classList.contains("handle"));
+    const cellAt = (e) => {
+      const rect = gridEl.getBoundingClientRect();
+      return {
+        x: Math.min(grid.columns - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * grid.columns))),
+        y: Math.min(grid.rows - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * grid.rows))),
+      };
+    };
+    const grab = cellAt(ev);
+    const offset = { x: grab.x - start.x, y: grab.y - start.y };
+    let next = { ...start };
+    this._drag = true;
+    tile.classList.add("dragging");
+    tile.setPointerCapture(ev.pointerId);
+
+    const move = (e) => {
+      const c = cellAt(e);
+      if (resizing) {
+        next = {
+          ...start,
+          w: Math.min(grid.columns - start.x, Math.max(1, c.x - start.x + 1)),
+          h: Math.min(grid.rows - start.y, Math.max(1, c.y - start.y + 1)),
+        };
+      } else {
+        next = {
+          ...start,
+          x: Math.min(grid.columns - start.w, Math.max(0, c.x - offset.x)),
+          y: Math.min(grid.rows - start.h, Math.max(0, c.y - offset.y)),
+        };
+      }
+      tile.style.cssText = tileStyle(next); // live preview
+    };
+    const up = () => {
+      tile.removeEventListener("pointermove", move);
+      tile.removeEventListener("pointerup", up);
+      tile.removeEventListener("pointercancel", up);
+      this._drag = false;
+      // the moved/resized tile wins; tiles it now covers move to free cells
+      const layout = resolveGrid({ ...grid, tiles: { ...grid.tiles, [id]: next } }, ids, id);
+      this._setFloorLayout(key, layout);
+    };
+    tile.addEventListener("pointermove", move);
+    tile.addEventListener("pointerup", up);
+    tile.addEventListener("pointercancel", up);
   }
 
   _schema() {
@@ -747,14 +1028,21 @@ class VacuumAssistantCardEditor extends HTMLElement {
     if (!this._form) {
       await customElements.whenDefined("ha-form");
       if (this._form) return;
-      this.shadowRoot.innerHTML = `<div class="hint"></div>`;
+      this.shadowRoot.innerHTML = `<style>${EDITOR_CSS}</style><div class="hint"></div>`;
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => this._label(s);
       this._form.addEventListener("value-changed", (ev) => this._onValue(ev.detail.value));
       // text fields are saved when they lose focus, not on every keystroke
       this._form.addEventListener("focusout", () => this._commit());
       this.shadowRoot.appendChild(this._form);
+      const layouts = document.createElement("div");
+      layouts.className = "layouts";
+      layouts.addEventListener("click", (e) => this._onLayoutClick(e));
+      layouts.addEventListener("change", (e) => this._onLayoutChange(e));
+      layouts.addEventListener("pointerdown", (e) => this._onPointerDown(e));
+      this.shadowRoot.appendChild(layouts);
     }
+    this._renderLayouts();
     this._form.hass = this._hass;
     this._form.schema = this._schema();
     this._form.data = this._pending || this._data();
@@ -802,6 +1090,33 @@ class VacuumAssistantCardEditor extends HTMLElement {
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }
 }
+
+const EDITOR_CSS = `
+  .layouts { margin-top: 20px; }
+  .layouts h3 { margin: 0 0 4px; font-size: 1.05em; }
+  .muted { color: var(--secondary-text-color); font-size: .85em; }
+  .small { margin-top: 4px; }
+  .modes { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 10px; overflow: hidden; margin: 10px 0; }
+  .modes button { border: none; background: none; padding: 6px 14px; font: inherit; color: inherit; cursor: pointer; }
+  .modes button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .fblock { border: 1px solid var(--divider-color); border-radius: 12px; padding: 10px; margin-bottom: 10px; }
+  .fhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+  .fhead .spacer { flex: 1; }
+  .fhead label { display: inline-flex; align-items: center; gap: 4px; font-size: .9em; }
+  .fhead input[type=number] { width: 56px; font: inherit; padding: 4px; border-radius: 6px;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
+  .link { border: none; background: none; color: var(--primary-color); cursor: pointer; font: inherit; }
+  .egrid { display: grid; gap: 4px; user-select: none; }
+  .cell { border: 1px dashed var(--divider-color); border-radius: 8px; }
+  .etile { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; background: var(--secondary-background-color); border: 2px solid var(--primary-color); border-radius: 10px;
+    font-size: .75em; text-align: center; overflow: hidden; cursor: grab; touch-action: none; min-width: 0; min-height: 0; }
+  .etile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px; }
+  .etile.dragging { cursor: grabbing; opacity: .85; z-index: 2; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
+  .handle { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
+    background: linear-gradient(135deg, transparent 50%, var(--primary-color) 50%); border-bottom-right-radius: 8px; }
+  .pic { border-radius: 6px; object-fit: cover; }
+`;
 
 const CARD_CSS = `
   /* ---- desktop: rooms on the left, controls + robots on the right ---- */
@@ -855,6 +1170,10 @@ const CARD_CSS = `
           transition: all .15s; position: relative; }
   .room .name { font-size: .85em; text-align: center; line-height: 1.15; }
   .room .robot-tag { font-size: .68em; color: var(--secondary-text-color); }
+  /* custom floor grid: square cells, tiles stretch over their span */
+  .rooms.grid { display: grid; }
+  .rooms.grid .room { min-height: 0; min-width: 0; height: 100%; justify-content: center; overflow: hidden; }
+  .rooms.grid .room .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room.sel { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3,169,244), .15); }
   .room.sel ha-icon { color: var(--primary-color); }
   .room.running::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px;
