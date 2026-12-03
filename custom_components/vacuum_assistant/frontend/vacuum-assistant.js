@@ -13,6 +13,7 @@ const MODES = [
   { id: "vacuum_then_mop", label: "Vac → Mop", icon: "mdi:arrow-right-bold-outline" },
 ];
 const MOBILE_BREAKPOINT = 600; // card width in px, used by layout: auto
+const WIDE_BREAKPOINT = 1100; // desktop only: rooms | controls | robots side by side
 const MODE_LABEL = Object.fromEntries(MODES.map((m) => [m.id, m.label]));
 
 const STATE_INFO = {
@@ -245,6 +246,16 @@ class VacuumAssistantCard extends HTMLElement {
     return 8;
   }
 
+  // Sections dashboards: fill the whole section width (HA 2024.11+)
+  getGridOptions() {
+    return { columns: "full", rows: "auto", min_columns: 6 };
+  }
+
+  // Same for HA 2024.3 – 2024.10 (older sections API)
+  getLayoutOptions() {
+    return { grid_columns: "full", grid_rows: "auto", grid_min_columns: 2 };
+  }
+
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
@@ -255,11 +266,18 @@ class VacuumAssistantCard extends HTMLElement {
     if (this._hass) this._subscribe();
     this._timer = setInterval(() => this._tick(), 1000);
     this._resize = new ResizeObserver(() => {
-      const before = this._layout();
+      const before = this._layoutClass();
       this._width = this.clientWidth;
-      if (this._layout() !== before) this._render();
+      if (this._layoutClass() !== before) this._render();
     });
     this._resize.observe(this);
+  }
+
+  /** Layout plus "wide" (desktop with room for three columns). */
+  _layoutClass() {
+    const layout = this._layout();
+    const wide = layout === "desktop" && (this._width || this.clientWidth || 0) >= WIDE_BREAKPOINT;
+    return wide ? "desktop wide" : layout;
   }
 
   /** "mobile" or "desktop": from the config, or (auto) from the card's own width. */
@@ -409,7 +427,7 @@ class VacuumAssistantCard extends HTMLElement {
       root.querySelector(".modal-host").addEventListener("click", (e) => this._onClick(e));
     }
     const content = root.querySelector(".content");
-    const layout = this._layout();
+    const layout = this._layoutClass();
     content.className = `content ${layout}`;
     root.querySelector(".modal-host").className = `modal-host ${layout}`;
     const s = this._state;
@@ -768,6 +786,10 @@ const CARD_CSS = `
   .desktop .room { padding: 14px 8px 10px; }
   .desktop .room:not(:disabled):hover { border-color: var(--divider-color); }
   .desktop .room.sel:not(:disabled):hover { border-color: var(--primary-color); }
+  /* wide desktop: controls and robots side by side next to the rooms */
+  .desktop.wide .layout { grid-template-columns: minmax(0, 1fr) minmax(560px, 1fr); }
+  .desktop.wide .col-side { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .desktop.wide .robots { margin-top: 0; }
 
   /* ---- mobile: single column, big touch targets ---- */
   .mobile.content { padding: 10px 12px 12px; }
