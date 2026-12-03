@@ -1,0 +1,94 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Vacuum Assistant",
+        "description": "Room-based cleaning for Valetudo robots. Rooms and floors are copied from Home Assistant once; you can then edit them in the Vacuum Assistant sidebar panel without touching your HA areas. Add robots from the integration's Configure menu."
+      }
+    },
+    "abort": {
+      "already_configured": "Vacuum Assistant is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Vacuum Assistant",
+        "menu_options": {
+          "add_robot": "Add a robot",
+          "map_segments": "Map Valetudo segments to rooms",
+          "remove_robot": "Remove a robot",
+          "settings": "Settings"
+        }
+      },
+      "add_robot": {
+        "title": "Add a robot",
+        "description": "Pick the Valetudo vacuum entity (already integrated via MQTT).",
+        "data": { "entity_id": "Vacuum entity" }
+      },
+      "robot_connection": {
+        "title": "Connect to Valetudo",
+        "description": "Valetudo address for {entity}. It was detected from the device info when possible. Username/password are only needed if Valetudo HTTP authentication is enabled.",
+        "data": {
+          "name": "Display name",
+          "url": "Valetudo URL",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "map_segments": {
+        "title": "Map segments",
+        "data": { "robot_id": "Robot" }
+      },
+      "map_robot": {
+        "title": "Map segments of {robot}",
+        "description": "Choose which room each Valetudo segment belongs to. Several segments can go to the same room. \"New room\" creates a room that only exists in Vacuum Assistant. Tip: the sidebar panel shows the same mapping on the robot's map."
+      },
+      "remove_robot": {
+        "title": "Remove a robot",
+        "data": { "robot_id": "Robot" }
+      },
+      "settings": {
+        "title": "Settings",
+        "data": {
+          "notify_service": "Notify service for stuck alerts (e.g. notify.mobile_app_phone)",
+          "completion_grace": "Seconds docked before a job counts as finished"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Valetudo at that address.",
+      "already_configured": "This robot is already configured.",
+      "room_taken": "That room is already cleaned by another robot."
+    },
+    "abort": {
+      "no_segments": "Valetudo reported no segments for this robot. Create rooms in Valetudo first."
+    }
+  },
+  "services": {
+    "start": {
+      "name": "Start cleaning",
+      "description": "Start cleaning rooms. Without rooms, starts the current shared selection.",
+      "fields": {
+        "rooms": { "name": "Rooms", "description": "Room names or ids." },
+        "mode": { "name": "Mode", "description": "vacuum, mop, vacuum_and_mop or vacuum_then_mop." },
+        "passes": { "name": "Passes", "description": "Number of passes (1-3)." }
+      }
+    },
+    "pause": {
+      "name": "Pause",
+      "description": "Pause running jobs.",
+      "fields": { "entity_id": { "name": "Robot", "description": "Only this robot (optional)." } }
+    },
+    "resume": {
+      "name": "Resume",
+      "description": "Resume paused jobs.",
+      "fields": { "entity_id": { "name": "Robot", "description": "Only this robot (optional)." } }
+    },
+    "stop": {
+      "name": "Stop and return",
+      "description": "Cancel jobs and send robots back to their dock.",
+      "fields": { "entity_id": { "name": "Robot", "description": "Only this robot (optional)." } }
+    }
+  }
+}

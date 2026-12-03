@@ -1,0 +1,1030 @@
+/*
+ * Vacuum Assistant – Lovelace card + sidebar panel.
+ * Plain web components, no build step, no dependencies.
+ */
+
+const VERSION = "0.1.0";
+const WS = "vacuum_assistant/";
+
+const MODES = [
+  { id: "vacuum", label: "Vacuum", icon: "mdi:robot-vacuum" },
+  { id: "mop", label: "Mop", icon: "mdi:water" },
+  { id: "vacuum_and_mop", label: "Vac + Mop", icon: "mdi:layers-triple-outline" },
+  { id: "vacuum_then_mop", label: "Vac → Mop", icon: "mdi:arrow-right-bold-outline" },
+];
+const MODE_LABEL = Object.fromEntries(MODES.map((m) => [m.id, m.label]));
+
+const STATE_INFO = {
+  cleaning: { label: "Cleaning", color: "var(--primary-color)" },
+  returning: { label: "Returning", color: "var(--primary-color)" },
+  docked: { label: "Docked", color: "var(--success-color, #43a047)" },
+  idle: { label: "Idle", color: "var(--secondary-text-color)" },
+  paused: { label: "Paused", color: "var(--warning-color, #ffa600)" },
+  error: { label: "Error", color: "var(--error-color, #db4437)" },
+  unavailable: { label: "Unavailable", color: "var(--disabled-text-color, #999)" },
+};
+
+const PHASE_LABEL = {
+  starting: "Starting…",
+  active: "Cleaning",
+  paused: "Paused",
+  stuck: "Stuck – needs help",
+  finishing: "Finishing…",
+};
+
+// ------------------------------------------------------------------ helpers --
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = String(m).padStart(h ? 2 : 1, "0");
+  return h ? `${h}:${mm}:${String(s).padStart(2, "0")}` : `${mm}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  if (h) return `${h} h ${String(m).padStart(2, "0")} min`;
+  return `${Math.max(1, m)} min`;
+}
+
+function roomColor(id, alpha = 1) {
+  let h = 0;
+  for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsla(${h}, 60%, 62%, ${alpha})`;
+}
+
+function iconHtml(item, size = 28, fallback = "mdi:floor-plan") {
+  if (item && item.image) {
+    return `<img class="pic" src="${esc(item.image)}" style="width:${size}px;height:${size}px" alt="">`;
+  }
+  return `<ha-icon icon="${esc((item && item.icon) || fallback)}" style="--mdc-icon-size:${size}px"></ha-icon>`;
+}
+
+// One shared subscription per HA connection; all cards/panels listen to it.
+const stores = new WeakMap();
+function getStore(hass) {
+  let store = stores.get(hass.connection);
+  if (store) return store;
+  store = { state: null, offset: 0, listeners: new Set(), error: null };
+  store.listen = (cb) => {
+    store.listeners.add(cb);
+    if (store.state) cb(store.state);
+    return () => store.listeners.delete(cb);
+  };
+  hass.connection
+    .subscribeMessage(
+      (state) => {
+        store.state = state;
+        store.offset = state.now * 1000 - Date.now();
+        store.listeners.forEach((cb) => cb(state));
+      },
+      { type: WS + "subscribe" }
+    )
+    .catch((err) => {
+      store.error = err.message || String(err);
+      store.listeners.forEach((cb) => cb(null));
+    });
+  stores.set(hass.connection, store);
+  return store;
+}
+
+function jobRemaining(job, store) {
+  if (!job) return 0;
+  if (job.phase !== "active" && job.phase !== "starting") return job.remaining;
+  const nowSrv = (Date.now() + store.offset) / 1000;
+  return Math.max(0, job.remaining - (nowSrv - job.as_of));
+}
+
+/** Draw a normalized map. Returns a hit-tester (x, y) => segment|null. */
+function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
+  const [minx, miny, maxx, maxy] = map.bounds;
+  const w = maxx - minx + 1;
+  const h = maxy - miny + 1;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.parentElement.clientWidth || 400;
+  let scale = cssW / w;
+  if (h * scale > maxHeight) scale = maxHeight / h;
+  canvas.style.width = `${w * scale}px`;
+  canvas.style.height = `${h * scale}px`;
+  canvas.width = Math.round(w * scale * dpr);
+  canvas.height = Math.round(h * scale * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w * scale, h * scale);
+
+  const runs = (arr, color) => {
+    ctx.fillStyle = color;
+    for (let i = 0; i < arr.length; i += 3) {
+      ctx.fillRect((arr[i] - minx) * scale, (arr[i + 1] - miny) * scale, arr[i + 2] * scale + 0.6, scale + 0.6);
+    }
+  };
+  runs(map.floor, "rgba(160,160,160,0.35)");
+  for (const seg of map.segments) {
+    runs(seg.runs, fill ? fill(seg) : roomColor(seg.id, 0.7));
+  }
+  if (selected) {
+    const seg = map.segments.find((s) => s.id === selected);
+    if (seg) runs(seg.runs, "rgba(255,255,255,0.45)");
+  }
+  runs(map.walls, "rgba(40,40,40,0.9)");
+
+  ctx.font = "600 12px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const seg of map.segments) {
+    const text = label ? label(seg) : seg.name;
+    if (!text) continue;
+    const x = (seg.cx - minx) * scale;
+    const y = (seg.cy - miny) * scale;
+    const tw = ctx.measureText(text).width + 8;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(x - tw / 2, y - 9, tw, 18);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(text, x, y);
+  }
+  const dot = (p, color, r) => {
+    if (!p) return;
+    ctx.beginPath();
+    ctx.arc((p.x - minx) * scale, (p.y - miny) * scale, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
+  dot(map.charger, "#43a047", 5);
+  dot(map.robot, "#1e88e5", 7);
+
+  // hit testing index: per segment, y -> [[x0, x1], ...]
+  const index = map.segments.map((seg) => {
+    const rows = new Map();
+    for (let i = 0; i < seg.runs.length; i += 3) {
+      const y = seg.runs[i + 1];
+      if (!rows.has(y)) rows.set(y, []);
+      rows.get(y).push([seg.runs[i], seg.runs[i] + seg.runs[i + 2] - 1]);
+    }
+    return [seg, rows];
+  });
+  return (cssX, cssY) => {
+    const px = Math.floor(cssX / scale + minx);
+    const py = Math.floor(cssY / scale + miny);
+    for (const [seg, rows] of index) {
+      const row = rows.get(py);
+      if (row && row.some(([a, b]) => px >= a && px <= b)) return seg;
+    }
+    return null;
+  };
+}
+
+const BASE_CSS = `
+  :host { display: block; }
+  * { box-sizing: border-box; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  .pic { border-radius: 8px; object-fit: cover; }
+  .btn { border: 1px solid var(--divider-color); background: var(--card-background-color, #fff);
+         border-radius: 10px; padding: 6px 12px; display: inline-flex; align-items: center; gap: 6px; }
+  .btn.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+  .btn.danger { color: var(--error-color, #db4437); }
+  .btn ha-icon { --mdc-icon-size: 18px; }
+  .icon-btn { border: none; background: none; padding: 6px; border-radius: 50%; display: inline-flex; }
+  .icon-btn:hover { background: var(--secondary-background-color); }
+  .muted { color: var(--secondary-text-color); font-size: .85em; }
+  .err { color: var(--error-color, #db4437); padding: 8px 16px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
+           justify-content: center; z-index: 10; padding: 16px; }
+  .modal .box { background: var(--card-background-color, #fff); color: var(--primary-text-color);
+                border-radius: 16px; width: min(760px, 100%); max-height: 92vh; overflow: auto; padding: 16px; }
+  .modal .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .modal h2 { margin: 0; font-size: 1.2em; }
+  .map-wrap { width: 100%; display: flex; justify-content: center; }
+  canvas { touch-action: manipulation; }
+  table { border-collapse: collapse; width: 100%; font-size: .9em; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--divider-color); }
+`;
+
+// =============================================================== THE CARD ====
+class VacuumAssistantCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._state = null;
+    this._error = null;
+    this._modal = null;
+  }
+
+  static getStubConfig() {
+    return { title: "Cleaning" };
+  }
+
+  setConfig(config) {
+    this._config = { title: "Cleaning", robots: {}, ...config };
+    this._render();
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first && this.isConnected) this._subscribe();
+  }
+
+  connectedCallback() {
+    if (this._hass) this._subscribe();
+    this._timer = setInterval(() => this._tick(), 1000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    if (this._unsub) this._unsub();
+    this._unsub = null;
+    this._closeModal();
+  }
+
+  _subscribe() {
+    if (this._unsub) return;
+    this._store = getStore(this._hass);
+    this._unsub = this._store.listen((state) => {
+      this._state = state;
+      this._render();
+    });
+  }
+
+  async _ws(msg) {
+    try {
+      this._error = null;
+      return await this._hass.callWS(msg);
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._render();
+      clearTimeout(this._errTimer);
+      this._errTimer = setTimeout(() => {
+        this._error = null;
+        this._render();
+      }, 8000);
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------- actions ---
+  _setSelection(patch) {
+    const sel = { ...this._state.selection, ...patch };
+    this._state = { ...this._state, selection: sel }; // optimistic
+    this._render();
+    this._ws({ type: WS + "set_selection", ...patch });
+  }
+
+  _onClick(ev) {
+    const el = ev.composedPath().find((n) => n.dataset && n.dataset.action);
+    if (!el || el.disabled) return;
+    const { action, id } = el.dataset;
+    const s = this._state;
+    switch (action) {
+      case "room": {
+        const rooms = new Set(s.selection.rooms);
+        rooms.has(id) ? rooms.delete(id) : rooms.add(id);
+        this._setSelection({ rooms: [...rooms] });
+        break;
+      }
+      case "floor": {
+        const ids = s.rooms.filter((r) => (r.floor_id || "") === id && !this._robot(r.robot_id)?.busy).map((r) => r.id);
+        const rooms = new Set(s.selection.rooms);
+        const all = ids.every((r) => rooms.has(r));
+        ids.forEach((r) => (all ? rooms.delete(r) : rooms.add(r)));
+        this._setSelection({ rooms: [...rooms] });
+        break;
+      }
+      case "mode":
+        this._setSelection({ mode: id });
+        break;
+      case "passes":
+        this._setSelection({ passes: Number(id) });
+        break;
+      case "clear":
+        this._setSelection({ rooms: [] });
+        break;
+      case "last":
+        this._ws({ type: WS + "use_last" });
+        break;
+      case "start":
+        this._ws({ type: WS + "start" });
+        break;
+      case "pause":
+      case "resume":
+      case "stop": {
+        if (action === "stop" && !confirm("Stop cleaning and send the robot(s) back to the dock?")) return;
+        const msg = { type: WS + "control", action };
+        if (id) msg.robot_id = id;
+        this._ws(msg);
+        break;
+      }
+      case "map":
+        this._openMap(id);
+        break;
+      case "stats":
+        this._openStats(id);
+        break;
+      case "close":
+        this._closeModal();
+        break;
+    }
+  }
+
+  _robot(id) {
+    return this._state?.robots.find((r) => r.id === id);
+  }
+
+  // ------------------------------------------------------------ rendering ---
+  _tick() {
+    if (!this._state) return;
+    this.shadowRoot.querySelectorAll("[data-countdown]").forEach((el) => {
+      const robot = this._robot(el.dataset.countdown);
+      if (robot?.job) el.textContent = fmtClock(jobRemaining(robot.job, this._store));
+    });
+    const total = this.shadowRoot.querySelector("[data-total-countdown]");
+    if (total) {
+      const max = Math.max(0, ...this._state.robots.filter((r) => r.job).map((r) => jobRemaining(r.job, this._store)));
+      total.textContent = fmtClock(max);
+    }
+  }
+
+  _render() {
+    if (!this._config) return;
+    const root = this.shadowRoot;
+    if (!root.querySelector("ha-card")) {
+      root.innerHTML = `<style>${BASE_CSS}${CARD_CSS}</style><ha-card><div class="content"></div></ha-card><div class="modal-host"></div>`;
+      root.querySelector("ha-card").addEventListener("click", (e) => this._onClick(e));
+      root.querySelector(".modal-host").addEventListener("click", (e) => this._onClick(e));
+    }
+    const content = root.querySelector(".content");
+    const s = this._state;
+    if (!s) {
+      const err = this._store?.error;
+      content.innerHTML = `<div class="header"><span class="title">${esc(this._config.title)}</span></div>
+        <div class="${err ? "err" : "muted pad"}">${esc(err || "Loading…")}</div>`;
+      return;
+    }
+    content.innerHTML = `
+      ${this._renderHeader(s)}
+      ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}
+      ${this._renderRooms(s)}
+      ${this._renderControls(s)}
+      ${this._config.show_robots === false ? "" : this._renderRobots(s)}`;
+    this._tick();
+  }
+
+  _renderHeader(s) {
+    const anyJob = s.robots.some((r) => r.job);
+    const allPaused = anyJob && s.robots.filter((r) => r.job).every((r) => r.job.phase === "paused");
+    return `<div class="header">
+      <span class="title">${esc(this._config.title)}</span>
+      <span class="spacer"></span>
+      ${anyJob ? `<span class="total"><ha-icon icon="mdi:timer-sand"></ha-icon><b data-total-countdown></b></span>
+        <button class="icon-btn" data-action="${allPaused ? "resume" : "pause"}" title="${allPaused ? "Resume all" : "Pause all"}">
+          <ha-icon icon="${allPaused ? "mdi:play" : "mdi:pause"}"></ha-icon></button>
+        <button class="icon-btn" data-action="stop" title="Stop all & return to dock"><ha-icon icon="mdi:home-import-outline"></ha-icon></button>` : ""}
+      <button class="icon-btn" data-action="last" title="Repeat last job" ${s.last_used ? "" : "disabled"}>
+        <ha-icon icon="mdi:history"></ha-icon></button>
+    </div>`;
+  }
+
+  _renderRooms(s) {
+    if (!s.rooms.length) {
+      return `<div class="muted pad">No rooms mapped yet. Open <b>Vacuum Assistant</b> in the sidebar to map Valetudo segments to rooms.</div>`;
+    }
+    const selected = new Set(s.selection.rooms);
+    const multiRobot = s.robots.length > 1;
+    const groups = [];
+    const floorIds = new Set(s.floors.map((f) => f.id));
+    for (const f of s.floors) groups.push({ id: f.id, name: f.name, rooms: s.rooms.filter((r) => r.floor_id === f.id) });
+    const other = s.rooms.filter((r) => !r.floor_id || !floorIds.has(r.floor_id));
+    if (other.length) groups.push({ id: "", name: s.floors.length ? "Other" : "", rooms: other });
+    return groups
+      .filter((g) => g.rooms.length)
+      .map(
+        (g) => `<div class="floor">
+          ${g.name ? `<button class="floor-title" data-action="floor" data-id="${esc(g.id)}">${esc(g.name)}</button>` : ""}
+          <div class="rooms">${g.rooms
+            .map((room) => {
+              const robot = this._robot(room.robot_id);
+              const busy = robot?.busy;
+              const running = robot?.job?.rooms.includes(room.id);
+              return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""}"
+                  data-action="room" data-id="${esc(room.id)}" ${busy ? "disabled" : ""}
+                  title="${busy ? `${esc(robot.name)} is busy` : esc(room.name)}">
+                ${iconHtml(room, 30)}
+                <span class="name">${esc(room.name)}</span>
+                ${multiRobot && robot ? `<span class="robot-tag">${esc(robot.name)}</span>` : ""}
+              </button>`;
+            })
+            .join("")}</div></div>`
+      )
+      .join("");
+  }
+
+  _renderControls(s) {
+    const sel = s.selection;
+    const est = s.estimate;
+    const hasRooms = sel.rooms.length > 0;
+    const plans = Object.entries(est.robots || {});
+    const maxPasses = Math.max(1, Math.min(3, ...s.robots.map((r) => r.max_passes || 1)));
+    const lines = plans
+      .map(([rid, p]) => {
+        const robot = this._robot(rid);
+        const fallback = p.mode !== sel.mode ? ` · uses ${esc(MODE_LABEL[p.mode] || p.mode)}` : "";
+        const passes = p.passes !== sel.passes ? ` · ${p.passes} pass(es) max` : "";
+        const quality = p.samples ? `learned from ${p.samples} run${p.samples > 1 ? "s" : ""}` : "rough estimate";
+        return `<div class="plan ${p.busy ? "busy" : ""}">
+          <span>${esc(robot?.name || rid)}: ${p.rooms.length} room${p.rooms.length > 1 ? "s" : ""}${fallback}${passes}</span>
+          <span>${p.busy ? "busy" : `≈ ${fmtDuration(p.seconds)}`} <span class="muted">(${quality})</span></span>
+        </div>`;
+      })
+      .join("");
+    return `<div class="controls">
+      <div class="seg">${MODES.map(
+        (m) => `<button class="${sel.mode === m.id ? "on" : ""}" data-action="mode" data-id="${m.id}">
+          <ha-icon icon="${m.icon}"></ha-icon><span>${m.label}</span></button>`
+      ).join("")}</div>
+      <div class="row">
+        <span class="muted">Passes</span>
+        <div class="seg small">${[1, 2, 3]
+          .map((n) => `<button class="${sel.passes === n ? "on" : ""}" data-action="passes" data-id="${n}" ${n > maxPasses ? "disabled" : ""}>${n}</button>`)
+          .join("")}</div>
+        <span class="spacer"></span>
+        ${hasRooms ? `<button class="icon-btn" data-action="clear" title="Clear selection"><ha-icon icon="mdi:selection-off"></ha-icon></button>` : ""}
+      </div>
+      ${hasRooms ? `<div class="estimate">
+          <div class="est-total"><ha-icon icon="mdi:clock-outline"></ha-icon> Estimated <b>≈ ${fmtDuration(est.total)}</b></div>
+          ${lines}</div>` : ""}
+      <button class="btn primary start" data-action="start" ${hasRooms && plans.some(([, p]) => !p.busy) ? "" : "disabled"}>
+        <ha-icon icon="mdi:play"></ha-icon> Start</button>
+    </div>`;
+  }
+
+  _renderRobots(s) {
+    const roomName = Object.fromEntries(s.rooms.map((r) => [r.id, r.name]));
+    return `<div class="robots">${s.robots
+      .map((r) => {
+        const conf = this._config.robots?.[r.entity_id] || {};
+        const st = STATE_INFO[r.state] || { label: r.state, color: "var(--secondary-text-color)" };
+        const job = r.job;
+        const img = conf.image
+          ? `<img class="pic robot-img ${r.state === "docked" ? "dim" : ""}" src="${esc(conf.image)}" alt="">`
+          : `<ha-icon class="robot-img" icon="mdi:robot-vacuum"></ha-icon>`;
+        const badge = job?.phase === "stuck" || r.state === "error" ? `<span class="badge err-badge"><ha-icon icon="mdi:alert"></ha-icon></span>` : "";
+        let jobHtml = "";
+        if (job) {
+          const pct = job.progress != null ? Math.round(job.progress * 100) : null;
+          const paused = job.phase === "paused";
+          jobHtml = `<div class="job ${job.phase}">
+            <div class="job-line">
+              <span class="phase">${esc(PHASE_LABEL[job.phase] || job.phase)}</span>
+              <span class="countdown" data-countdown="${esc(r.id)}"></span>
+            </div>
+            <div class="bar"><div style="width:${pct ?? Math.min(100, (100 * job.active_seconds) / Math.max(1, job.predicted))}%"></div></div>
+            <div class="muted">${job.rooms.map((x) => esc(roomName[x] || "?")).join(", ")} · ${esc(MODE_LABEL[job.mode] || job.mode)} · ${job.passes}×${pct != null ? ` · ${pct}%` : ""}</div>
+            <div class="job-actions">
+              <button class="btn" data-action="${paused ? "resume" : "pause"}" data-id="${esc(r.id)}">
+                <ha-icon icon="${paused ? "mdi:play" : "mdi:pause"}"></ha-icon>${paused ? "Resume" : "Pause"}</button>
+              <button class="btn danger" data-action="stop" data-id="${esc(r.id)}"><ha-icon icon="mdi:home-import-outline"></ha-icon>Stop & dock</button>
+            </div></div>`;
+        }
+        return `<div class="robot">
+          <div class="robot-head">
+            <div class="img-wrap">${img}${badge}</div>
+            <div class="robot-info">
+              <div class="robot-name">${esc(r.name)}</div>
+              <div class="muted"><span class="dot" style="background:${st.color}"></span>${esc(st.label)}${r.battery != null ? ` · ${r.battery}%` : ""}${r.online ? "" : " · Valetudo unreachable"}</div>
+            </div>
+            <button class="icon-btn" data-action="map" data-id="${esc(r.id)}" title="Map"><ha-icon icon="mdi:map-outline"></ha-icon></button>
+            <button class="icon-btn" data-action="stats" data-id="${esc(r.id)}" title="Statistics"><ha-icon icon="mdi:chart-box-outline"></ha-icon></button>
+          </div>
+          ${jobHtml}
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  // -------------------------------------------------------------- modals ---
+  _showModal(title, bodyHtml) {
+    const host = this.shadowRoot.querySelector(".modal-host");
+    host.innerHTML = `<div class="modal"><div class="box">
+      <div class="head"><h2>${esc(title)}</h2><button class="icon-btn" data-action="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+      <div class="body">${bodyHtml}</div></div></div>`;
+    host.querySelector(".modal").addEventListener("click", (e) => {
+      if (e.target.classList.contains("modal")) this._closeModal();
+    });
+    return host.querySelector(".body");
+  }
+
+  _closeModal() {
+    clearInterval(this._mapTimer);
+    const host = this.shadowRoot.querySelector(".modal-host");
+    if (host) host.innerHTML = "";
+  }
+
+  async _openMap(robotId) {
+    const robot = this._robot(robotId);
+    const body = this._showModal(`${robot?.name || ""} – Map`, `<div class="map-wrap"><canvas></canvas></div><div class="muted">Loading map…</div>`);
+    const load = async () => {
+      const map = await this._ws({ type: WS + "map", robot_id: robotId });
+      if (!map || !body.isConnected) return;
+      const canvas = body.querySelector("canvas");
+      drawMap(canvas, map, {
+        fill: (seg) => (seg.room_id ? roomColor(seg.room_id, 0.75) : "rgba(150,150,150,.5)"),
+        label: (seg) => seg.room_name || seg.name,
+      });
+      body.querySelector(".muted").textContent = "Live position refreshes every 5 s. Colours = Vacuum Assistant rooms (grey = unassigned).";
+    };
+    await load();
+    this._mapTimer = setInterval(load, 5000);
+  }
+
+  async _openStats(robotId) {
+    const robot = this._robot(robotId);
+    const body = this._showModal(`${robot?.name || ""} – Statistics`, `<div class="muted">Loading…</div>`);
+    const st = await this._ws({ type: WS + "stats", robot_id: robotId });
+    if (!st) return;
+    const val = (list, type) => list?.find((x) => x.type === type)?.value;
+    const tot = st.valetudo_total;
+    const cur = st.valetudo_current;
+    const learnedRows = Object.entries(st.learned || {})
+      .map(([room, modes]) => `<tr><td>${esc(room)}</td>${MODES.map((m) => `<td>${modes[m.id] ? fmtDuration(modes[m.id]) : "–"}</td>`).join("")}</tr>`)
+      .join("");
+    const hist = (st.history || [])
+      .map(
+        (h) => `<tr><td>${new Date(h.ts * 1000).toLocaleString()}</td><td>${esc(h.room_names.join(", "))}</td>
+          <td>${esc(MODE_LABEL[h.mode] || h.mode)} ${h.passes}×</td><td>${fmtDuration(h.duration)}</td>
+          <td class="muted">${fmtDuration(h.predicted)}</td></tr>`
+      )
+      .join("");
+    body.innerHTML = `
+      <h3>Valetudo</h3>
+      ${tot ? `<div class="kpis">
+        <div><b>${val(tot, "count") ?? "–"}</b><span class="muted">runs</span></div>
+        <div><b>${val(tot, "time") != null ? Math.round(val(tot, "time") / 3600) + " h" : "–"}</b><span class="muted">total time</span></div>
+        <div><b>${val(tot, "area") != null ? Math.round(val(tot, "area") / 10000) + " m²" : "–"}</b><span class="muted">total area</span></div>
+        ${cur ? `<div><b>${val(cur, "area") != null ? (val(cur, "area") / 10000).toFixed(1) + " m²" : "–"}</b><span class="muted">current/last run</span></div>` : ""}
+      </div>` : `<div class="muted">Not available for this robot.</div>`}
+      <h3>Learned cleaning times</h3>
+      <div class="muted">${st.runs} completed run${st.runs === 1 ? "" : "s"} recorded · each extra pass ≈ ${Math.round(st.pass_factor * 100)}% of the first${
+        Object.keys(st.overheads || {}).length ? " · overhead " + Object.entries(st.overheads).map(([m, s]) => `${MODE_LABEL[m] || m}: ${fmtDuration(s)}`).join(", ") : ""
+      }</div>
+      ${learnedRows ? `<table><tr><th>Room</th>${MODES.map((m) => `<th>${m.label}</th>`).join("")}</tr>${learnedRows}</table>` : `<div class="muted">No completed runs yet – estimates use room area.</div>`}
+      <h3>Recent runs</h3>
+      ${hist ? `<table><tr><th>When</th><th>Rooms</th><th>Mode</th><th>Took</th><th>Predicted</th></tr>${hist}</table>` : `<div class="muted">None yet.</div>`}`;
+  }
+}
+
+const CARD_CSS = `
+  .content { padding: 12px 16px 16px; }
+  .pad { padding: 8px 0; }
+  .header { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+  .title { font-size: 1.3em; font-weight: 500; }
+  .spacer { flex: 1; }
+  .total { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; font-variant-numeric: tabular-nums; }
+  .total ha-icon { --mdc-icon-size: 18px; }
+  .floor { margin-bottom: 10px; }
+  .floor-title { border: none; background: none; padding: 2px 0; font-weight: 600; color: var(--secondary-text-color);
+                 text-transform: uppercase; font-size: .78em; letter-spacing: .06em; }
+  .rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 4px; }
+  .room { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px 8px;
+          border-radius: 14px; border: 2px solid transparent; background: var(--secondary-background-color);
+          transition: all .15s; position: relative; }
+  .room .name { font-size: .85em; text-align: center; line-height: 1.15; }
+  .room .robot-tag { font-size: .68em; color: var(--secondary-text-color); }
+  .room.sel { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3,169,244), .15); }
+  .room.sel ha-icon { color: var(--primary-color); }
+  .room.running::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px;
+          border-radius: 50%; background: var(--primary-color); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .2; } }
+  .controls { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); border-radius: 12px; overflow: hidden;
+         border: 1px solid var(--divider-color); }
+  .seg.small { grid-template-columns: repeat(3, 40px); }
+  .seg button { border: none; background: none; padding: 8px 4px; display: flex; flex-direction: column;
+                align-items: center; gap: 2px; font-size: .8em; border-right: 1px solid var(--divider-color); }
+  .seg button:last-child { border-right: none; }
+  .seg button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .seg ha-icon { --mdc-icon-size: 20px; }
+  .estimate { background: var(--secondary-background-color); border-radius: 12px; padding: 8px 12px; font-size: .9em; }
+  .est-total { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .est-total ha-icon { --mdc-icon-size: 18px; }
+  .plan { display: flex; justify-content: space-between; gap: 8px; }
+  .plan.busy { opacity: .5; }
+  .start { justify-content: center; padding: 10px; font-size: 1.05em; }
+  .robots { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .robot { border: 1px solid var(--divider-color); border-radius: 14px; padding: 10px; }
+  .robot-head { display: flex; align-items: center; gap: 10px; }
+  .img-wrap { position: relative; width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; }
+  .robot-img { width: 52px; height: 52px; --mdc-icon-size: 40px; }
+  .robot-img.dim { filter: grayscale(.5) opacity(.75); }
+  .badge { position: absolute; right: -4px; bottom: -4px; border-radius: 50%; padding: 2px; display: flex; }
+  .err-badge { background: var(--error-color, #db4437); color: #fff; animation: pulse 1.2s infinite; }
+  .err-badge ha-icon { --mdc-icon-size: 14px; }
+  .robot-info { flex: 1; min-width: 0; }
+  .robot-name { font-weight: 500; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+  .job { margin-top: 8px; }
+  .job-line { display: flex; justify-content: space-between; align-items: baseline; }
+  .phase { font-weight: 500; }
+  .job.stuck .phase { color: var(--error-color, #db4437); }
+  .job.paused .phase { color: var(--warning-color, #ffa600); }
+  .countdown { font-size: 1.6em; font-variant-numeric: tabular-nums; font-weight: 300; }
+  .job.stuck .countdown, .job.paused .countdown { opacity: .55; }
+  .bar { height: 6px; border-radius: 3px; background: var(--secondary-background-color); overflow: hidden; margin: 4px 0; }
+  .bar div { height: 100%; background: var(--primary-color); transition: width 1s; }
+  .job.stuck .bar div { background: var(--error-color, #db4437); }
+  .job-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  .kpis div { display: flex; flex-direction: column; background: var(--secondary-background-color); border-radius: 10px; padding: 8px; }
+  .kpis b { font-size: 1.3em; }
+  h3 { margin: 16px 0 6px; font-size: 1em; }
+`;
+
+// ============================================================== THE PANEL ====
+class VacuumAssistantPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._tab = "rooms";
+    this._cfg = null;
+    this._robotId = null;
+    this._map = null;
+    this._selectedSeg = null;
+    this._iconPickerFor = null;
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) {
+      this._render();
+      this._load();
+    }
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) mb.hass = hass;
+  }
+
+  set narrow(v) {
+    this._narrow = v;
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) mb.narrow = v;
+  }
+
+  async _ws(msg) {
+    try {
+      return await this._hass.callWS(msg);
+    } catch (err) {
+      alert(err.message || String(err));
+      return null;
+    }
+  }
+
+  async _load(refresh = false) {
+    const cfg = await this._ws({ type: WS + (refresh ? "config/refresh" : "config/get") });
+    if (!cfg) return;
+    this._cfg = cfg;
+    if (!this._robotId && cfg.robots.length) this._robotId = cfg.robots[0].id;
+    this._render();
+    if (this._tab === "mapping") this._loadMap();
+  }
+
+  async _loadMap() {
+    if (!this._robotId) return;
+    this._map = null;
+    this._renderMap();
+    this._map = await this._ws({ type: WS + "map", robot_id: this._robotId });
+    this._renderMap();
+  }
+
+  // ------------------------------------------------------------ rendering ---
+  _render() {
+    const root = this.shadowRoot;
+    if (!root.querySelector(".page")) {
+      root.innerHTML = `<style>${BASE_CSS}${PANEL_CSS}</style>
+        <div class="toolbar"><ha-menu-button></ha-menu-button><span>Vacuum Assistant</span></div>
+        <div class="page"></div>`;
+      const mb = root.querySelector("ha-menu-button");
+      mb.hass = this._hass;
+      mb.narrow = this._narrow;
+      root.addEventListener("click", (e) => this._onClick(e));
+      root.addEventListener("change", (e) => this._onChange(e));
+    }
+    const page = root.querySelector(".page");
+    if (!this._cfg) {
+      page.innerHTML = `<div class="muted">Loading…</div>`;
+      return;
+    }
+    page.innerHTML = `
+      <div class="tabs">
+        <button class="${this._tab === "rooms" ? "on" : ""}" data-action="tab" data-id="rooms">Rooms & floors</button>
+        <button class="${this._tab === "mapping" ? "on" : ""}" data-action="tab" data-id="mapping">Segment mapping</button>
+      </div>
+      <div class="tab-body">${this._tab === "rooms" ? this._renderRooms() : this._renderMapping()}</div>`;
+    if (this._tab === "mapping") this._renderMap();
+  }
+
+  _floorOptions(selected) {
+    return `<option value="">— No floor —</option>${this._cfg.floors
+      .map((f) => `<option value="${esc(f.id)}" ${f.id === selected ? "selected" : ""}>${esc(f.name)}</option>`)
+      .join("")}`;
+  }
+
+  _renderRooms() {
+    const c = this._cfg;
+    const robotName = Object.fromEntries(c.robots.map((r) => [r.id, r.name]));
+    const floors = c.floors
+      .map(
+        (f) => `<div class="line">
+          <ha-icon icon="mdi:home-floor-${f.level != null && f.level >= 0 && f.level <= 3 ? f.level : "a"}"></ha-icon>
+          <input data-kind="floor" data-field="name" data-id="${esc(f.id)}" value="${esc(f.name)}">
+          <input class="narrow" type="number" data-kind="floor" data-field="level" data-id="${esc(f.id)}" value="${f.level ?? ""}" placeholder="level">
+          <button class="icon-btn" data-action="del-floor" data-id="${esc(f.id)}" title="Delete floor"><ha-icon icon="mdi:delete-outline"></ha-icon></button>
+        </div>`
+      )
+      .join("");
+    const rooms = c.rooms
+      .map((r, i) => {
+        const picker =
+          this._iconPickerFor === r.id
+            ? `<div class="picker">
+              <div class="presets">${c.icon_presets
+                .map((p) => `<button class="preset ${r.icon === p.icon && !r.image ? "on" : ""}" data-action="set-icon" data-id="${esc(r.id)}" data-icon="${esc(p.icon)}" title="${esc(p.label)}">
+                  <ha-icon icon="${esc(p.icon)}"></ha-icon><span>${esc(p.label)}</span></button>`)
+                .join("")}</div>
+              <div class="line">
+                <label>Custom MDI icon</label>
+                <input data-kind="room" data-field="icon" data-id="${esc(r.id)}" value="${esc(r.icon || "")}" placeholder="mdi:sofa-outline">
+              </div>
+              <div class="line">
+                <label>Custom image</label>
+                <input data-kind="room" data-field="image" data-id="${esc(r.id)}" value="${esc(r.image || "")}" placeholder="/local/rooms/kitchen.png (overrides icon)">
+              </div></div>`
+            : "";
+        return `<div class="room-row">
+          <div class="line">
+            <button class="icon-btn big" data-action="picker" data-id="${esc(r.id)}" title="Change icon">${iconHtml(r, 26)}</button>
+            <input data-kind="room" data-field="name" data-id="${esc(r.id)}" value="${esc(r.name)}">
+            <select data-kind="room" data-field="floor_id" data-id="${esc(r.id)}">${this._floorOptions(r.floor_id)}</select>
+            <span class="muted owner">${r.robot_id ? esc(robotName[r.robot_id]) : "not mapped"}</span>
+            <button class="icon-btn" data-action="move" data-id="${esc(r.id)}" data-dir="-1" ${i === 0 ? "disabled" : ""}><ha-icon icon="mdi:arrow-up"></ha-icon></button>
+            <button class="icon-btn" data-action="move" data-id="${esc(r.id)}" data-dir="1" ${i === c.rooms.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:arrow-down"></ha-icon></button>
+            <button class="icon-btn" data-action="del-room" data-id="${esc(r.id)}" title="Delete room"><ha-icon icon="mdi:delete-outline"></ha-icon></button>
+          </div>${picker}</div>`;
+      })
+      .join("");
+    return `
+      <div class="card"><h2>Floors</h2>${floors || `<div class="muted">No floors.</div>`}
+        <button class="btn" data-action="add-floor"><ha-icon icon="mdi:plus"></ha-icon>Add floor</button></div>
+      <div class="card"><h2>Rooms</h2>
+        <div class="muted">These rooms belong to Vacuum Assistant only — your Home Assistant areas are never changed. Order here is the cleaning order and the order on the card.</div>
+        ${rooms || `<div class="muted">No rooms.</div>`}
+        <div class="line">
+          <button class="btn" data-action="add-room"><ha-icon icon="mdi:plus"></ha-icon>Add room</button>
+          <button class="btn" data-action="import"><ha-icon icon="mdi:import"></ha-icon>Import new HA areas</button>
+        </div></div>`;
+  }
+
+  _renderMapping() {
+    const c = this._cfg;
+    if (!c.robots.length) {
+      return `<div class="card muted">No robots yet. Add one from Settings → Devices & services → Vacuum Assistant → Configure.</div>`;
+    }
+    const robot = c.robots.find((r) => r.id === this._robotId) || c.robots[0];
+    const roomsAvail = c.rooms.filter((r) => !r.robot_id || r.robot_id === robot.id);
+    const segs = robot.segments
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(
+        (s) => `<div class="line seg-row ${this._selectedSeg === s.id ? "sel" : ""}" data-seg="${esc(s.id)}">
+          <span class="swatch" style="background:${s.room_id ? roomColor(s.room_id) : "#aaa"}"></span>
+          <span class="seg-name" data-action="pick-seg" data-id="${esc(s.id)}">${esc(s.name)} <span class="muted">#${esc(s.id)}${s.area_m2 ? ` · ${s.area_m2} m²` : ""}</span></span>
+          <select data-kind="mapping" data-id="${esc(s.id)}">
+            <option value="">— Unassigned —</option>
+            <option value="__new__">➕ New room “${esc(s.name)}”</option>
+            ${roomsAvail.map((r) => `<option value="${esc(r.id)}" ${r.id === s.room_id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+          </select></div>`
+      )
+      .join("");
+    return `
+      <div class="line robots-pick">
+        ${c.robots
+          .map((r) => `<button class="btn ${r.id === robot.id ? "primary" : ""}" data-action="robot" data-id="${esc(r.id)}">${esc(r.name)}${r.online ? "" : " ⚠"}</button>`)
+          .join("")}
+        <span class="spacer"></span>
+        <button class="btn" data-action="refresh"><ha-icon icon="mdi:refresh"></ha-icon>Reload from Valetudo</button>
+      </div>
+      ${robot.online ? "" : `<div class="err">Valetudo unreachable: ${esc(robot.error || "")}</div>`}
+      <div class="mapping">
+        <div class="card map-card"><div class="map-wrap"><canvas></canvas></div>
+          <div class="muted map-msg">Click a segment on the map to pick it.</div></div>
+        <div class="card seg-list"><h2>Segments</h2>
+          <div class="muted">Several segments may point to the same room. Rooms already cleaned by another robot aren't listed.</div>
+          ${segs || `<div class="muted">No segments reported by Valetudo.</div>`}</div>
+      </div>`;
+  }
+
+  _renderMap() {
+    const canvas = this.shadowRoot.querySelector(".map-card canvas");
+    const msg = this.shadowRoot.querySelector(".map-msg");
+    if (!canvas) return;
+    if (!this._map) {
+      if (msg) msg.textContent = "Loading map…";
+      return;
+    }
+    const robot = this._cfg.robots.find((r) => r.id === this._robotId);
+    const mapping = Object.fromEntries((robot?.segments || []).map((s) => [s.id, s.room_id]));
+    const roomName = Object.fromEntries(this._cfg.rooms.map((r) => [r.id, r.name]));
+    const hit = drawMap(canvas, this._map, {
+      fill: (seg) => (mapping[seg.id] ? roomColor(mapping[seg.id], 0.75) : "rgba(150,150,150,.55)"),
+      label: (seg) => (mapping[seg.id] ? `${seg.name} → ${roomName[mapping[seg.id]]}` : seg.name),
+      selected: this._selectedSeg,
+    });
+    if (msg) msg.textContent = "Click a segment on the map to pick it. Grey = unassigned.";
+    canvas.onclick = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const seg = hit(e.clientX - rect.left, e.clientY - rect.top);
+      if (seg) this._pickSegment(seg.id);
+    };
+  }
+
+  _pickSegment(id) {
+    this._selectedSeg = id;
+    this.shadowRoot.querySelectorAll(".seg-row").forEach((el) => el.classList.toggle("sel", el.dataset.seg === id));
+    const row = this.shadowRoot.querySelector(`.seg-row[data-seg="${CSS.escape(id)}"]`);
+    if (row) {
+      row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      row.querySelector("select")?.focus();
+    }
+    this._renderMap();
+  }
+
+  // ------------------------------------------------------------- events ----
+  async _onClick(ev) {
+    const el = ev.composedPath().find((n) => n.dataset && n.dataset.action);
+    if (!el || el.disabled) return;
+    const { action, id } = el.dataset;
+    const c = this._cfg;
+    switch (action) {
+      case "tab":
+        this._tab = id;
+        this._render();
+        if (id === "mapping") this._loadMap();
+        break;
+      case "robot":
+        this._robotId = id;
+        this._selectedSeg = null;
+        this._render();
+        this._loadMap();
+        break;
+      case "refresh":
+        await this._load(true);
+        break;
+      case "pick-seg":
+        this._pickSegment(id);
+        break;
+      case "picker":
+        this._iconPickerFor = this._iconPickerFor === id ? null : id;
+        this._render();
+        break;
+      case "set-icon":
+        await this._ws({ type: WS + "config/save_room", room: { id, icon: el.dataset.icon, image: null } });
+        await this._load();
+        break;
+      case "add-room": {
+        const name = prompt("Room name");
+        if (name) {
+          await this._ws({ type: WS + "config/save_room", room: { name } });
+          await this._load();
+        }
+        break;
+      }
+      case "del-room":
+        if (confirm("Delete this room? Its segments become unassigned.")) {
+          await this._ws({ type: WS + "config/delete_room", room_id: id });
+          await this._load();
+        }
+        break;
+      case "move": {
+        const order = c.rooms.map((r) => r.id);
+        const i = order.indexOf(id);
+        const j = i + Number(el.dataset.dir);
+        if (j < 0 || j >= order.length) return;
+        [order[i], order[j]] = [order[j], order[i]];
+        await Promise.all(order.map((rid, idx) => this._ws({ type: WS + "config/save_room", room: { id: rid, order: idx } })));
+        await this._load();
+        break;
+      }
+      case "add-floor": {
+        const name = prompt("Floor name");
+        if (name) {
+          await this._ws({ type: WS + "config/save_floor", floor: { name } });
+          await this._load();
+        }
+        break;
+      }
+      case "del-floor":
+        if (confirm("Delete this floor? Its rooms keep existing without a floor.")) {
+          await this._ws({ type: WS + "config/delete_floor", floor_id: id });
+          await this._load();
+        }
+        break;
+      case "import": {
+        const res = await this._ws({ type: WS + "config/import_ha" });
+        if (res) alert(res.added ? `Imported ${res.added} new floor(s)/area(s).` : "Nothing new to import.");
+        await this._load();
+        break;
+      }
+    }
+  }
+
+  async _onChange(ev) {
+    const el = ev.composedPath()[0];
+    const { kind, field, id } = el.dataset || {};
+    if (!kind) return;
+    if (kind === "room") {
+      const value = el.value.trim() || null;
+      const room = { id, [field]: field === "floor_id" ? value : value };
+      if (field === "name" && !value) return;
+      await this._ws({ type: WS + "config/save_room", room });
+      await this._load();
+    } else if (kind === "floor") {
+      const value = field === "level" ? (el.value === "" ? null : Number(el.value)) : el.value.trim();
+      if (field === "name" && !value) return;
+      await this._ws({ type: WS + "config/save_floor", floor: { id, [field]: value } });
+      await this._load();
+    } else if (kind === "mapping") {
+      this._selectedSeg = id;
+      const res = await this._ws({
+        type: WS + "config/set_mapping",
+        robot_id: this._robotId,
+        segment_id: id,
+        target: el.value || null,
+      });
+      await this._load();
+      if (res) this._renderMap();
+    }
+  }
+}
+
+const PANEL_CSS = `
+  :host { background: var(--primary-background-color); min-height: 100vh; color: var(--primary-text-color); }
+  .toolbar { display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 12px; font-size: 20px;
+             background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); }
+  .page { padding: 16px; max-width: 1200px; margin: 0 auto; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tabs button { border: none; background: none; padding: 8px 14px; border-bottom: 2px solid transparent; font-weight: 500; }
+  .tabs button.on { border-color: var(--primary-color); color: var(--primary-color); }
+  .card { background: var(--card-background-color, #fff); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px;
+          box-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.15)); }
+  .card h2 { margin: 0 0 8px; font-size: 1.1em; }
+  .line { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+  input, select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--divider-color);
+                  background: var(--card-background-color, #fff); color: var(--primary-text-color); min-width: 0; }
+  input { flex: 1; min-width: 140px; }
+  input.narrow { flex: 0 0 80px; min-width: 80px; }
+  label { width: 130px; font-size: .9em; color: var(--secondary-text-color); }
+  .room-row { border-bottom: 1px solid var(--divider-color); padding: 2px 0; }
+  .owner { width: 110px; }
+  .icon-btn.big { width: 44px; height: 44px; justify-content: center; align-items: center; }
+  .picker { padding: 8px 0 8px 52px; }
+  .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; }
+  .preset { border: 1px solid var(--divider-color); background: none; border-radius: 10px; padding: 6px;
+            display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: .72em; }
+  .preset.on { border-color: var(--primary-color); color: var(--primary-color); }
+  .mapping { display: grid; grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr); gap: 14px; }
+  @media (max-width: 900px) { .mapping { grid-template-columns: 1fr; } }
+  .seg-list { max-height: 640px; overflow: auto; }
+  .seg-row { padding: 4px 6px; border-radius: 8px; flex-wrap: nowrap; }
+  .seg-row.sel { background: rgba(var(--rgb-primary-color, 3,169,244), .15); }
+  .seg-name { flex: 1; cursor: pointer; }
+  .seg-row select { max-width: 50%; }
+  .swatch { width: 14px; height: 14px; border-radius: 4px; flex: 0 0 14px; }
+  .robots-pick .btn { margin-right: 4px; }
+`;
+
+customElements.get("vacuum-assistant-card") || customElements.define("vacuum-assistant-card", VacuumAssistantCard);
+customElements.get("vacuum-assistant-panel") || customElements.define("vacuum-assistant-panel", VacuumAssistantPanel);
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === "vacuum-assistant-card")) {
+  window.customCards.push({
+    type: "vacuum-assistant-card",
+    name: "Vacuum Assistant",
+    description: "Pick rooms, mode and passes, start/pause/stop Valetudo robots with live ETA.",
+    preview: false,
+  });
+}
+console.info(`%c VACUUM-ASSISTANT %c ${VERSION} `, "background:#03a9f4;color:#fff", "");

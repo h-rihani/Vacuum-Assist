@@ -1,0 +1,88 @@
+# Vacuum Assistant
+
+Room-based cleaning for **Valetudo** robots in Home Assistant: map Valetudo segments to your rooms,
+pick rooms / mode / passes on one card, and follow every robot with a live, learned countdown.
+
+## Features
+
+- **Own rooms & floors** – copied once from HA areas/floors, then managed in the *Vacuum Assistant*
+  sidebar panel. HA areas and Valetudo segments are never modified.
+- **Segment mapping** – several segments → one room, segment-only rooms, or unassigned. Map it in the
+  options flow (dropdowns) or in the panel by clicking segments on the robot's map.
+- **Room icons** – preset household pictograms, any `mdi:` icon, or a custom image URL.
+- **Lovelace card** – rooms grouped by floor, mode (Vacuum / Mop / Vac+Mop / Vac→Mop), passes (1–3),
+  Start, Pause/Resume, Stop & dock (all robots or one), map & statistics popups, robot pictures.
+- **Shared live state** – selection and running jobs are held by the integration and pushed to every
+  open dashboard.
+- **One job per robot** – each room belongs to exactly one robot; busy robots' rooms are locked.
+- **Mode fallback** – a robot that lacks the requested mode uses the closest one it supports
+  (shown in the estimate).
+- **Repeat last job** – refills the selection; you still press Start.
+- **Time prediction** – learns per robot × room × mode from completed runs (see below), shown while you
+  select and counted down while cleaning. Pauses when paused or stuck, re-estimates from cleaned area.
+- **Stuck alerts** – persistent notification plus an optional notify service.
+
+## Install
+
+1. Copy `custom_components/vacuum_assistant` into your HA `config/custom_components/`
+   (or add this repository to HACS as a custom *Integration* repository).
+2. Restart HA, then *Settings → Devices & services → Add integration → Vacuum Assistant*.
+3. *Configure → Add a robot*: pick the Valetudo vacuum entity; the Valetudo URL is read from the
+   device info (editable; set username/password if Valetudo HTTP auth is on). You then map its segments.
+4. Fine-tune rooms, floors, icons and mapping in the **Vacuum Assistant** sidebar panel (admin only).
+
+The card is loaded automatically (no Lovelace resource needed). Add it to a dashboard:
+
+```yaml
+type: custom:vacuum-assistant-card
+title: Cleaning
+robots:                      # optional pictures, keyed by vacuum entity
+  vacuum.valetudo_downstairs:
+    image: /local/robots/downstairs.png
+  vacuum.valetudo_upstairs:
+    image: /local/robots/upstairs.png
+# show_robots: false         # hide the robot rows
+```
+
+## Services
+
+| Service | Data |
+|---|---|
+| `vacuum_assistant.start` | `rooms` (names or ids, optional – defaults to the shared selection), `mode`, `passes` |
+| `vacuum_assistant.pause` / `resume` / `stop` | `entity_id` (optional – default: all running jobs) |
+
+## How the prediction works
+
+For each robot and mode the integration fits
+
+```
+duration = overhead + (1 + k·(passes−1)) · Σ room_seconds
+```
+
+over all **completed** runs (ridge regression pulled towards a prior of room area × default rate).
+Because every run is a different combination of rooms, solving them jointly separates each room's
+time — the more varied your runs, the better. `k` (cost of an extra pass) is learned per robot.
+
+A run is recorded only if it finished normally: not stopped, not ended while in error, and at least
+40 % of the expected area was cleaned. Time spent paused or stuck is excluded. A run counts as finished
+after the robot stays docked/idle for the *completion grace* (default 120 s, in Settings) – raise it if
+your dock washes/dries mops for longer mid-job.
+
+## Notes / limits
+
+- Talks to Valetudo over its REST API (`/api/v2`) for segments, modes, commands, map and stats; live
+  status comes from the existing MQTT vacuum entity.
+- Valetudo credentials are stored in HA's `.storage/vacuum_assistant.data`.
+- Stopping a job from outside (e.g. the Valetudo UI) may look like a finished run; the area check
+  filters most of these.
+
+## Development
+
+```bash
+pip install -r requirements_test.txt
+pytest
+```
+
+## License
+
+[GNU General Public License v3.0](LICENSE)
