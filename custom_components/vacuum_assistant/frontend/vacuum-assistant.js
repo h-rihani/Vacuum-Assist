@@ -238,7 +238,7 @@ class VacuumAssistantCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { title: "Cleaning", robots: {}, ...config };
+    this._config = { robots: {}, ...config };
     this._render();
   }
 
@@ -434,7 +434,7 @@ class VacuumAssistantCard extends HTMLElement {
     if (!s) {
       const err = this._store?.error;
       this._html = null;
-      content.innerHTML = `<div class="header"><span class="title">${esc(this._config.title)}</span></div>
+      content.innerHTML = `${this._titleHtml() ? `<div class="header">${this._titleHtml()}</div>` : ""}
         <div class="${err ? "err" : "muted pad"}">${esc(err || "Loading…")}</div>`;
       return;
     }
@@ -457,11 +457,16 @@ class VacuumAssistantCard extends HTMLElement {
     this._tick();
   }
 
+  _titleHtml() {
+    const title = (this._config.title || "").trim();
+    return title ? `<span class="title">${esc(title)}</span>` : "";
+  }
+
   _renderHeader(s) {
     const anyJob = s.robots.some((r) => r.job);
     const allPaused = anyJob && s.robots.filter((r) => r.job).every((r) => r.job.phase === "paused");
     return `<div class="header">
-      <span class="title">${esc(this._config.title)}</span>
+      ${this._titleHtml()}
       <span class="spacer"></span>
       ${anyJob ? `<span class="total"><ha-icon icon="mdi:timer-sand"></ha-icon><b data-total-countdown></b></span>
         <button class="icon-btn" data-action="${allPaused ? "resume" : "pause"}" title="${allPaused ? "Resume all" : "Pause all"}">
@@ -718,7 +723,7 @@ class VacuumAssistantCardEditor extends HTMLElement {
 
   _data() {
     const data = {
-      title: this._config.title ?? "Cleaning",
+      title: this._config.title || "",
       layout: this._config.layout || "auto",
       show_robots: this._config.show_robots !== false,
     };
@@ -729,7 +734,7 @@ class VacuumAssistantCardEditor extends HTMLElement {
   }
 
   _label(schema) {
-    if (schema.name === "title") return "Title";
+    if (schema.name === "title") return "Title (optional)";
     if (schema.name === "layout") return "Optimized for";
     if (schema.name === "show_robots") return "Show robots (status, countdown, map & stats)";
     const entity = schema.name.slice("image__".length);
@@ -759,7 +764,9 @@ class VacuumAssistantCardEditor extends HTMLElement {
   }
 
   _changed(value) {
-    const config = { ...this._config, title: value.title };
+    const config = { ...this._config };
+    if ((value.title || "").trim()) config.title = value.title;
+    else delete config.title;
     if (value.layout && value.layout !== "auto") config.layout = value.layout;
     else delete config.layout;
     if (value.show_robots === false) config.show_robots = false;

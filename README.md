@@ -36,7 +36,7 @@ and configure it in the visual editor (title, layout, robot rows on/off, a pictu
 
 ```yaml
 type: custom:vacuum-assistant-card
-title: Cleaning
+title: Cleaning               # optional, omit for no title
 layout: auto                 # auto | mobile | desktop (auto: mobile below 600 px card width)
 robots:                      # optional pictures, keyed by vacuum entity
   vacuum.valetudo_downstairs:
