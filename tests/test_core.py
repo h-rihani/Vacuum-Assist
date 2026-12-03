@@ -55,3 +55,29 @@ def test_map_normalize_legacy_pixels():
     m = normalize_map(raw)
     assert m["segments"][0]["id"] == "16" and m["segments"][0]["area_m2"] == 5.0
     assert m["robot"] == {"x": 2.0, "y": 1.0, "angle": 90}
+
+
+def test_recharge_with_resumable_flag_is_not_counted():
+    job = Job("r", ["A"], ["1"], "vacuum", "vacuum", 1, 3600, None, created_at=0)
+    job.on_state("cleaning", 0, resumable=True)
+    job.on_state("docked", 1000, resumable=True)          # recharging mid-task
+    assert job.phase == "charging"
+    assert job.tick(5000, grace=120, start_timeout=180) is None
+    job.on_state("cleaning", 8200, resumable=True)        # resumes after 2 h
+    job.on_state("docked", 9000, resumable=False)         # done
+    assert job.tick(9010, grace=120, start_timeout=180) is None
+    assert job.tick(9030, grace=120, start_timeout=180) == RESULT_COMPLETED
+    assert job.duration == 1000 + 800
+    assert job.charging_seconds == 7200
+
+
+def test_recharge_heuristic_without_flag():
+    job = Job("r", ["A"], ["1"], "vacuum", "vacuum", 1, 3600, expected_area_m2=100, created_at=0)
+    job.on_state("cleaning", 0)
+    job.update_area(40)                                   # 40% done
+    job.on_state("docked", 1000, battery=80)
+    assert job.phase == "charging"                        # area says unfinished
+    job.on_state("docked", 1100, battery=100)
+    assert job.tick(1100 + 599, grace=120, start_timeout=180) is None
+    assert job.tick(1100 + 600, grace=120, start_timeout=180) == RESULT_COMPLETED
+    assert job.duration == 1000                           # charging excluded

@@ -59,6 +59,9 @@ class ValetudoClient:
     async def map(self) -> dict:
         return await self._request("GET", "/robot/state/map")
 
+    async def state_attributes(self) -> list[dict]:
+        return await self._request("GET", "/robot/state/attributes")
+
     # --- segments ---------------------------------------------------------
     async def segments(self) -> list[dict]:
         return await self._request("GET", f"/robot/capabilities/{CAP_SEGMENTS}")
@@ -109,3 +112,29 @@ def stat_value(stats: list[dict] | None, kind: str) -> float | None:
             except (TypeError, ValueError):
                 return None
     return None
+
+
+def parse_attributes(attrs: list[dict] | None) -> dict:
+    """Extract status value/flag, battery level and dock status from
+    ``/robot/state/attributes``."""
+    out: dict = {"value": None, "flag": None, "battery": None, "dock": None}
+    for attr in attrs or []:
+        cls = attr.get("__class")
+        if cls == "StatusStateAttribute" and out["value"] is None:
+            out["value"] = attr.get("value")
+            out["flag"] = attr.get("flag")
+        elif cls == "BatteryStateAttribute" and out["battery"] is None:
+            out["battery"] = attr.get("level")
+        elif cls == "DockStatusStateAttribute" and out["dock"] is None:
+            out["dock"] = attr.get("value")
+    return out
+
+
+FLAG_RESUMABLE = "resumable"
+# Valetudo DockStatusStateAttribute values meaning "washing the mop"
+DOCK_WASHING_STATES = ("cleaning",)
+# Valetudo StatusStateAttribute value -> Home Assistant vacuum state
+VALETUDO_TO_HA_STATE = {
+    "manual_control": "cleaning",
+    "moving": "cleaning",
+}

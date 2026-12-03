@@ -52,7 +52,7 @@
         "title": "Settings",
         "data": {
           "notify_service": "Notify service for stuck alerts (e.g. notify.mobile_app_phone)",
-          "completion_grace": "Seconds docked before a job counts as finished"
+          "completion_grace": "Seconds docked before a job counts as finished (only for robots that don't report whether they will resume)"
         }
       }
     },

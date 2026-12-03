@@ -25,11 +25,16 @@ const STATE_INFO = {
   unavailable: { label: "Unavailable", color: "var(--disabled-text-color, #999)" },
 };
 
+// Phases where the countdown runs (charging, paused and stuck freeze it).
+const COUNTING_PHASES = ["starting", "active", "washing"];
+
 const PHASE_LABEL = {
   starting: "Starting…",
   active: "Cleaning",
   paused: "Paused",
   stuck: "Stuck – needs help",
+  charging: "Charging – resumes automatically",
+  washing: "Washing mop",
   finishing: "Finishing…",
 };
 
@@ -97,7 +102,7 @@ function getStore(hass) {
 
 function jobRemaining(job, store) {
   if (!job) return 0;
-  if (job.phase !== "active" && job.phase !== "starting") return job.remaining;
+  if (!COUNTING_PHASES.includes(job.phase)) return job.remaining;
   const nowSrv = (Date.now() + store.offset) / 1000;
   return Math.max(0, job.remaining - (nowSrv - job.as_of));
 }
@@ -382,7 +387,7 @@ class VacuumAssistantCard extends HTMLElement {
       if (job.progress != null) {
         pct = job.progress * 100;
       } else {
-        const counting = job.phase === "active" || job.phase === "starting";
+        const counting = COUNTING_PHASES.includes(job.phase);
         const elapsed = job.active_seconds + (counting ? (Date.now() + this._store.offset) / 1000 - job.as_of : 0);
         pct = (100 * elapsed) / Math.max(1, job.predicted);
       }
@@ -841,7 +846,8 @@ const CARD_CSS = `
   .job.stuck .phase { color: var(--error-color, #db4437); }
   .job.paused .phase { color: var(--warning-color, #ffa600); }
   .countdown { font-size: 1.6em; font-variant-numeric: tabular-nums; font-weight: 300; }
-  .job.stuck .countdown, .job.paused .countdown { opacity: .55; }
+  .job.charging .phase { color: var(--success-color, #43a047); }
+  .job.stuck .countdown, .job.paused .countdown, .job.charging .countdown { opacity: .55; }
   .bar { height: 6px; border-radius: 3px; background: var(--secondary-background-color); overflow: hidden; margin: 4px 0; }
   .bar div { height: 100%; background: var(--primary-color); transition: width 1s; }
   .job.stuck .bar div { background: var(--error-color, #db4437); }

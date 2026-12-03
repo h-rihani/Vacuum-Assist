@@ -55,7 +55,11 @@ from .valetudo import (
     CAP_SEGMENTS,
     CAP_TOTAL_STATS,
     ValetudoClient,
+    DOCK_WASHING_STATES,
+    FLAG_RESUMABLE,
+    VALETUDO_TO_HA_STATE,
     ValetudoError,
+    parse_attributes,
     stat_value,
 )
 
@@ -394,6 +398,8 @@ class VacuumAssistantManager:
             rt.model = " ".join(
                 x for x in (info.get("manufacturer"), info.get("modelName")) if x
             ) or None
+            if str(info.get("implementation") or "").startswith("Roborock"):
+                robot["reports_resumable"] = True  # Valetudo sets RESUMABLE for Roborock
             rt.capabilities = set(await client.capabilities())
             if CAP_OPERATION_MODE in rt.capabilities:
                 rt.modes = [m for m in await client.modes() if m in MODES]
@@ -599,21 +605,68 @@ class VacuumAssistantManager:
     def _async_on_state(self, event: Event) -> None:
         entity_id = event.data["entity_id"]
         new_state = event.data.get("new_state")
+        old_state = event.data.get("old_state")
         robot = next((r for r in self.data["robots"] if r["entity_id"] == entity_id), None)
         if robot is None or new_state is None:
             return
-        job = self.jobs.get(robot["id"])
-        if job is not None:
-            ev = job.on_state(new_state.state, time.time())
-            if ev == EVENT_STUCK:
-                self.hass.async_create_task(self._async_notify_stuck(robot, new_state))
-            elif ev == EVENT_UNSTUCK:
-                persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_stuck_{robot['id']}")
+        if robot["id"] in self.jobs and (old_state is None or old_state.state != new_state.state):
+            self.hass.async_create_task(self._async_sync_job(robot["id"], notify=True))
+        else:
+            self.notify()
+
+    async def _async_sync_job(self, robot_id: str, notify: bool = False) -> None:
+        """Feed the job with the robot's real status.
+
+        Valetudo's status flag (RESUMABLE), battery and dock status come from
+        the REST API; the HA entity state is the fallback when it's unreachable.
+        """
+        job = self.jobs.get(robot_id)
+        robot = self.robot(robot_id)
+        rt = self.runtime.get(robot_id)
+        if job is None or robot is None or rt is None:
+            return
+        if CAP_CURRENT_STATS in rt.capabilities:
+            try:
+                area = stat_value(await rt.client.current_stats(), "area")
+                if area is not None:
+                    job.update_area(area / 10000)
+            except ValetudoError:
+                pass
+        ha_state = self.hass.states.get(robot["entity_id"])
+        state = ha_state.state if ha_state else None
+        battery = ha_state.attributes.get("battery_level") if ha_state else None
+        resumable: bool | None = None
+        dock_busy = False
+        try:
+            status = parse_attributes(await rt.client.state_attributes())
+        except ValetudoError:
+            status = None
+        if status and status["value"]:
+            state = VALETUDO_TO_HA_STATE.get(status["value"], status["value"])
+            if status["flag"] == FLAG_RESUMABLE and not robot.get("reports_resumable"):
+                robot["reports_resumable"] = True  # learned: this robot reports it
+                self._save()
+            if robot.get("reports_resumable"):
+                resumable = status["flag"] == FLAG_RESUMABLE
+            dock_busy = status["dock"] in DOCK_WASHING_STATES
+            if status["battery"] is not None:
+                battery = status["battery"]
+        if job is not self.jobs.get(robot_id) or state is None:
+            return  # job stopped/replaced while we were waiting on the robot
+        ev = job.on_state(
+            state, time.time(), resumable=resumable, dock_busy=dock_busy, battery=battery
+        )
+        if ev == EVENT_STUCK:
+            self.hass.async_create_task(self._async_notify_stuck(robot, ha_state))
+        elif ev == EVENT_UNSTUCK:
+            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_stuck_{robot_id}")
+        if notify:
             self._save()
-        self.notify()
+            self.notify()
 
     async def _async_notify_stuck(self, robot: dict, state: Any) -> None:
-        error = state.attributes.get("error") or state.attributes.get("status") or ""
+        attrs = state.attributes if state is not None else {}
+        error = attrs.get("error") or attrs.get("status") or ""
         message = f"{robot['name']} is stuck and needs help. {error}".strip()
         persistent_notification.async_create(
             self.hass, message, title="Vacuum Assistant", notification_id=f"{DOMAIN}_stuck_{robot['id']}"
@@ -637,21 +690,10 @@ class VacuumAssistantManager:
             await self.async_refresh_robots()
         grace = float(self.data["settings"].get("completion_grace", DEFAULT_COMPLETION_GRACE))
         for robot_id, job in list(self.jobs.items()):
-            rt = self.runtime.get(robot_id)
-            if rt and CAP_CURRENT_STATS in rt.capabilities and job.phase in ("active", "starting"):
-                try:
-                    area = stat_value(await rt.client.current_stats(), "area")
-                    if area is not None:
-                        job.update_area(area / 10000)
-                        changed = True
-                except ValetudoError:
-                    pass
-            # re-sync with entity state in case an event was missed
-            robot = self.robot(robot_id)
-            st = self.hass.states.get(robot["entity_id"]) if robot else None
-            if st is not None:
-                job.on_state(st.state, now)
-            result = job.tick(now, grace, START_TIMEOUT)
+            await self._async_sync_job(robot_id)
+            if self.jobs.get(robot_id) is not job:
+                continue
+            result = job.tick(time.time(), grace, START_TIMEOUT)
             if result == RESULT_COMPLETED:
                 self._finish_job(job)
                 changed = True
@@ -682,6 +724,7 @@ class VacuumAssistantManager:
                 "area_m2": job.area_m2,
                 "stuck_seconds": round(job.stuck_seconds),
                 "paused_seconds": round(job.paused_seconds),
+                "charging_seconds": round(job.charging_seconds),
             }
         )
         del records[:-MAX_HISTORY_PER_ROBOT]

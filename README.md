@@ -66,9 +66,17 @@ Because every run is a different combination of rooms, solving them jointly sepa
 time — the more varied your runs, the better. `k` (cost of an extra pass) is learned per robot.
 
 A run is recorded only if it finished normally: not stopped, not ended while in error, and at least
-40 % of the expected area was cleaned. Time spent paused or stuck is excluded. A run counts as finished
-after the robot stays docked/idle for the *completion grace* (default 120 s, in Settings) – raise it if
-your dock washes/dries mops for longer mid-job.
+40 % of the expected area was cleaned. Time spent paused, stuck or **recharging mid-task** is excluded
+(the countdown freezes); mop washing at the dock is counted.
+
+Valetudo has no explicit "task finished" signal, so a docked robot is interpreted like this:
+
+- **Robots reporting Valetudo's `resumable` status flag** (Roborock, or any robot once it has been seen
+  sending it): docked + `resumable` = recharging (or washing if the dock is busy), docked without it =
+  finished (after a 20 s confirmation).
+- **Other robots** (e.g. Dreame): docking with ≤ 30 % battery or less than 85 % of the expected area
+  cleaned = recharging; otherwise finished after the *completion grace* (default 120 s, in Settings).
+  A "recharging" robot that sits fully charged for 10 min is counted as finished.
 
 ## Notes / limits
 
