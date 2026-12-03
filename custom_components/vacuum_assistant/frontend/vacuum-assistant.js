@@ -162,17 +162,20 @@ function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
   dot(map.charger, "#43a047", 5);
   dot(map.robot, "#1e88e5", 7);
 
-  // hit testing index: per segment, y -> [[x0, x1], ...]
-  const index = map.segments.map((seg) => {
-    const rows = new Map();
-    for (let i = 0; i < seg.runs.length; i += 3) {
-      const y = seg.runs[i + 1];
-      if (!rows.has(y)) rows.set(y, []);
-      rows.get(y).push([seg.runs[i], seg.runs[i] + seg.runs[i + 2] - 1]);
-    }
-    return [seg, rows];
-  });
+  // hit testing index (per segment, y -> [[x0, x1], ...]), built on first click only
+  let index = null;
+  const buildIndex = () =>
+    map.segments.map((seg) => {
+      const rows = new Map();
+      for (let i = 0; i < seg.runs.length; i += 3) {
+        const y = seg.runs[i + 1];
+        if (!rows.has(y)) rows.set(y, []);
+        rows.get(y).push([seg.runs[i], seg.runs[i] + seg.runs[i + 2] - 1]);
+      }
+      return [seg, rows];
+    });
   return (cssX, cssY) => {
+    index = index || buildIndex();
     const px = Math.floor(cssX / scale + minx);
     const py = Math.floor(cssY / scale + miny);
     for (const [seg, rows] of index) {
@@ -370,6 +373,21 @@ class VacuumAssistantCard extends HTMLElement {
       const robot = this._robot(el.dataset.countdown);
       if (robot?.job) el.textContent = fmtClock(jobRemaining(robot.job, this._store));
     });
+    // Progress bars live here (not in the HTML) so server pushes during a job
+    // don't change the markup and trigger a full re-render.
+    this.shadowRoot.querySelectorAll("[data-bar]").forEach((el) => {
+      const job = this._robot(el.dataset.bar)?.job;
+      if (!job) return;
+      let pct;
+      if (job.progress != null) {
+        pct = job.progress * 100;
+      } else {
+        const counting = job.phase === "active" || job.phase === "starting";
+        const elapsed = job.active_seconds + (counting ? (Date.now() + this._store.offset) / 1000 - job.as_of : 0);
+        pct = (100 * elapsed) / Math.max(1, job.predicted);
+      }
+      el.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    });
     const total = this.shadowRoot.querySelector("[data-total-countdown]");
     if (total) {
       const max = Math.max(0, ...this._state.robots.filter((r) => r.job).map((r) => jobRemaining(r.job, this._store)));
@@ -392,11 +410,12 @@ class VacuumAssistantCard extends HTMLElement {
     const s = this._state;
     if (!s) {
       const err = this._store?.error;
+      this._html = null;
       content.innerHTML = `<div class="header"><span class="title">${esc(this._config.title)}</span></div>
         <div class="${err ? "err" : "muted pad"}">${esc(err || "Loading…")}</div>`;
       return;
     }
-    content.innerHTML = `
+    const html = `
       ${this._renderHeader(s)}
       ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}
       <div class="layout">
@@ -406,6 +425,12 @@ class VacuumAssistantCard extends HTMLElement {
           ${this._config.show_robots === false ? "" : this._renderRobots(s)}
         </div>
       </div>`;
+    // Skip the DOM rebuild when nothing visible changed (e.g. the server echo
+    // of an optimistic selection, or a push that only moved the countdown).
+    if (html !== this._html) {
+      this._html = html;
+      content.innerHTML = html;
+    }
     this._tick();
   }
 
@@ -517,7 +542,7 @@ class VacuumAssistantCard extends HTMLElement {
               <span class="phase">${esc(PHASE_LABEL[job.phase] || job.phase)}</span>
               <span class="countdown" data-countdown="${esc(r.id)}"></span>
             </div>
-            <div class="bar"><div style="width:${pct ?? Math.min(100, (100 * job.active_seconds) / Math.max(1, job.predicted))}%"></div></div>
+            <div class="bar"><div data-bar="${esc(r.id)}"></div></div>
             <div class="muted">${job.rooms.map((x) => esc(roomName[x] || "?")).join(", ")} · ${esc(MODE_LABEL[job.mode] || job.mode)} · ${job.passes}×${pct != null ? ` · ${pct}%` : ""}</div>
             <div class="job-actions">
               <button class="btn" data-action="${paused ? "resume" : "pause"}" data-id="${esc(r.id)}">
