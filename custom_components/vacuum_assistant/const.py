@@ -42,6 +42,9 @@ DEFAULT_PASS_FACTOR = 0.95  # each extra pass costs ~95% of the first one
 
 # Job tracking
 DEFAULT_COMPLETION_GRACE = 120  # seconds docked/idle before a job counts as finished
+DEFAULT_MAP_REFRESH = 2  # seconds between live map refreshes in the card popup
+MIN_MAP_REFRESH = 1
+MAX_MAP_REFRESH = 60
 START_TIMEOUT = 180  # seconds to wait for the robot to start cleaning
 POLL_INTERVAL = 15  # seconds, while jobs are running
 REFRESH_INTERVAL = 600  # seconds, robot metadata (segments, modes)

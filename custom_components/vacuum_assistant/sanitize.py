@@ -8,7 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from .const import DEFAULT_COMPLETION_GRACE, MODE_VACUUM, MODES
+from .const import (
+    DEFAULT_COMPLETION_GRACE,
+    DEFAULT_MAP_REFRESH,
+    MAX_MAP_REFRESH,
+    MIN_MAP_REFRESH,
+    MODE_VACUUM,
+    MODES,
+)
 
 
 def _is_str(v: Any) -> bool:
@@ -89,9 +96,13 @@ def sanitize_data(raw: Any) -> tuple[dict, list[str]]:
 
     st = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     grace = _num_or_none(st.get("completion_grace"))
+    refresh = _num_or_none(st.get("map_refresh"))
     settings = {
         "notify_service": st.get("notify_service") if isinstance(st.get("notify_service"), str) else "",
         "completion_grace": grace if grace and 10 <= grace <= 3600 else DEFAULT_COMPLETION_GRACE,
+        "map_refresh": (
+            refresh if refresh and MIN_MAP_REFRESH <= refresh <= MAX_MAP_REFRESH else DEFAULT_MAP_REFRESH
+        ),
     }
 
     jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}

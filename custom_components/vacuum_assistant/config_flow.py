@@ -14,7 +14,13 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DEFAULT_COMPLETION_GRACE, DOMAIN
+from .const import (
+    DEFAULT_COMPLETION_GRACE,
+    DEFAULT_MAP_REFRESH,
+    DOMAIN,
+    MAX_MAP_REFRESH,
+    MIN_MAP_REFRESH,
+)
 from .valetudo import ValetudoClient, ValetudoError
 
 NEW_ROOM = "__new__"
@@ -245,6 +251,7 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
         if user_input is not None:
             settings["notify_service"] = user_input.get("notify_service", "").strip()
             settings["completion_grace"] = int(user_input["completion_grace"])
+            settings["map_refresh"] = int(user_input["map_refresh"])
             self.manager._changed()  # noqa: SLF001
             return self.async_create_entry(data={})
         return self.async_show_form(
@@ -260,6 +267,14 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
                         default=settings.get("completion_grace", DEFAULT_COMPLETION_GRACE),
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(min=30, max=900, step=10, unit_of_measurement="s")
+                    ),
+                    vol.Required(
+                        "map_refresh",
+                        default=settings.get("map_refresh", DEFAULT_MAP_REFRESH),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=MIN_MAP_REFRESH, max=MAX_MAP_REFRESH, step=1, unit_of_measurement="s"
+                        )
                     ),
                 }
             ),

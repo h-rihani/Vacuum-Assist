@@ -25,6 +25,7 @@ from homeassistant.helpers.storage import Store
 from . import predictor
 from .const import (
     DEFAULT_COMPLETION_GRACE,
+    DEFAULT_MAP_REFRESH,
     DEFAULT_OVERHEAD_SECONDS,
     DEFAULT_PASS_FACTOR,
     DEFAULT_RATE_S_PER_M2,
@@ -881,6 +882,9 @@ class VacuumAssistantManager:
             "robots": robots,
             "selection": sel,
             "last_used": self.data.get("last_used"),
+            "settings": {
+                "map_refresh": self.data["settings"].get("map_refresh", DEFAULT_MAP_REFRESH)
+            },
             "estimate": {"total": total, "robots": plans},
             "now": now,
         }

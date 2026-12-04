@@ -13,6 +13,7 @@ const MODES = [
   { id: "vacuum_then_mop", label: "Vac → Mop", icon: "mdi:arrow-right-bold-outline" },
 ];
 const MOBILE_BREAKPOINT = 600; // card width in px, used by layout: auto
+const DEFAULT_MAP_REFRESH_S = 2; // live map refresh; configurable in the integration settings
 const WIDE_BREAKPOINT = 1100; // desktop only: rooms | controls | robots side by side
 const MODE_LABEL = Object.fromEntries(MODES.map((m) => [m.id, m.label]));
 
@@ -770,18 +771,25 @@ class VacuumAssistantCard extends HTMLElement {
   async _openMap(robotId) {
     const robot = this._robot(robotId);
     const body = this._showModal(`${robot?.name || ""} – Map`, `<div class="map-wrap"><canvas></canvas></div><div class="muted loading">Loading map…</div>`);
+    let busy = false;
     const load = async () => {
-      const map = await this._ws({ type: WS + "map", robot_id: robotId });
-      if (!map || !body.isConnected) return;
-      const canvas = body.querySelector("canvas");
-      drawMap(canvas, map, {
-        fill: (seg) => (seg.room_id ? roomColor(seg.room_id, 0.75) : "rgba(150,150,150,.5)"),
-        label: (seg) => seg.room_name || seg.name,
-      });
-      body.querySelector(".loading")?.remove();
+      if (busy) return; // never stack requests on a slow robot
+      busy = true;
+      try {
+        const map = await this._ws({ type: WS + "map", robot_id: robotId });
+        if (!map || !body.isConnected) return;
+        drawMap(body.querySelector("canvas"), map, {
+          fill: (seg) => (seg.room_id ? roomColor(seg.room_id, 0.75) : "rgba(150,150,150,.5)"),
+          label: (seg) => seg.room_name || seg.name,
+        });
+        body.querySelector(".loading")?.remove();
+      } finally {
+        busy = false;
+      }
     };
     await load();
-    this._mapTimer = setInterval(load, 5000);
+    const seconds = Number(this._state?.settings?.map_refresh) || DEFAULT_MAP_REFRESH_S;
+    if (body.isConnected) this._mapTimer = setInterval(load, Math.max(1, seconds) * 1000);
   }
 
   async _openStats(robotId) {

@@ -62,7 +62,8 @@
         "title": "Settings",
         "data": {
           "notify_service": "Notify service for stuck alerts (e.g. notify.mobile_app_phone)",
-          "completion_grace": "Seconds docked before a job counts as finished (only for robots that don't report whether they will resume)"
+          "completion_grace": "Seconds docked before a job counts as finished (only for robots that don't report whether they will resume)",
+          "map_refresh": "Live map refresh interval in the card popup (more frequent = more requests to the robot)"
         }
       }
     },
