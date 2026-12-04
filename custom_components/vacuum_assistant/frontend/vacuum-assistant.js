@@ -769,7 +769,7 @@ class VacuumAssistantCard extends HTMLElement {
 
   async _openMap(robotId) {
     const robot = this._robot(robotId);
-    const body = this._showModal(`${robot?.name || ""} – Map`, `<div class="map-wrap"><canvas></canvas></div><div class="muted">Loading map…</div>`);
+    const body = this._showModal(`${robot?.name || ""} – Map`, `<div class="map-wrap"><canvas></canvas></div><div class="muted loading">Loading map…</div>`);
     const load = async () => {
       const map = await this._ws({ type: WS + "map", robot_id: robotId });
       if (!map || !body.isConnected) return;
@@ -778,7 +778,7 @@ class VacuumAssistantCard extends HTMLElement {
         fill: (seg) => (seg.room_id ? roomColor(seg.room_id, 0.75) : "rgba(150,150,150,.5)"),
         label: (seg) => seg.room_name || seg.name,
       });
-      body.querySelector(".muted").textContent = "Live position refreshes every 5 s. Colours = Vacuum Assistant rooms (grey = unassigned).";
+      body.querySelector(".loading")?.remove();
     };
     await load();
     this._mapTimer = setInterval(load, 5000);
