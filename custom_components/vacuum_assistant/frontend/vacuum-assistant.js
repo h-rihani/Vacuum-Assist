@@ -467,6 +467,10 @@ class VacuumAssistantCard extends HTMLElement {
       case "stats":
         this._openStats(id);
         break;
+      case "more-info":
+        // HA opens its standard more-info dialog for the vacuum entity
+        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true }));
+        break;
       case "close":
         this._closeModal();
         break;
@@ -680,7 +684,7 @@ class VacuumAssistantCard extends HTMLElement {
         }
         return `<div class="robot">
           <div class="robot-head">
-            <div class="img-wrap">${img}${badge}</div>
+            <button class="img-wrap" data-action="more-info" data-id="${esc(r.entity_id)}" title="${esc(r.name)} details">${img}${badge}</button>
             <div class="robot-info">
               <div class="robot-name">${esc(r.name)}</div>
               <div class="muted"><span class="dot" style="background:${st.color}"></span>${esc(st.label)}${r.battery != null ? ` · ${r.battery}%` : ""}${r.online ? "" : " · Valetudo unreachable"}</div>
@@ -1210,7 +1214,7 @@ const CARD_CSS = `
   .robots { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
   .robot { border: 1px solid var(--divider-color); border-radius: 14px; padding: 10px; }
   .robot-head { display: flex; align-items: center; gap: 10px; }
-  .img-wrap { position: relative; width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; }
+  .img-wrap { border: none; background: none; padding: 0; cursor: pointer; border-radius: 12px; position: relative; width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; }
   .robot-img { width: 52px; height: 52px; --mdc-icon-size: 40px; }
   .robot-img.dim { filter: grayscale(.5) opacity(.75); }
   .badge { position: absolute; right: -4px; bottom: -4px; border-radius: 50%; padding: 2px; display: flex; }
