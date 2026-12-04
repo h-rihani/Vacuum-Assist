@@ -295,12 +295,6 @@ const BASE_CSS = `
   .icon-btn:hover { background: var(--secondary-background-color); }
   .muted { color: var(--secondary-text-color); font-size: .85em; }
   .err { color: var(--error-color, #db4437); padding: 8px 16px; }
-  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
-           justify-content: center; z-index: 10; padding: 16px; }
-  .modal .box { background: var(--card-background-color, #fff); color: var(--primary-text-color);
-                border-radius: 16px; width: min(760px, 100%); max-height: 92vh; overflow: auto; padding: 16px; }
-  .modal .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-  .modal h2 { margin: 0; font-size: 1.2em; }
   .map-wrap { width: 100%; display: flex; justify-content: center; }
   canvas { touch-action: manipulation; }
   table { border-collapse: collapse; width: 100%; font-size: .9em; }
@@ -471,9 +465,6 @@ class VacuumAssistantCard extends HTMLElement {
         // HA opens its standard more-info dialog for the vacuum entity
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true }));
         break;
-      case "close":
-        this._closeModal();
-        break;
     }
   }
 
@@ -514,14 +505,12 @@ class VacuumAssistantCard extends HTMLElement {
     if (!this._config) return;
     const root = this.shadowRoot;
     if (!root.querySelector("ha-card")) {
-      root.innerHTML = `<style>${BASE_CSS}${CARD_CSS}</style><ha-card><div class="content"></div></ha-card><div class="modal-host"></div>`;
+      root.innerHTML = `<style>${BASE_CSS}${CARD_CSS}</style><ha-card><div class="content"></div></ha-card>`;
       root.querySelector("ha-card").addEventListener("click", (e) => this._onClick(e));
-      root.querySelector(".modal-host").addEventListener("click", (e) => this._onClick(e));
     }
     const content = root.querySelector(".content");
     const layout = this._layoutClass();
     content.className = `content ${layout}`;
-    root.querySelector(".modal-host").className = `modal-host ${layout}`;
     const s = this._state;
     if (!s) {
       const err = this._store?.error;
@@ -699,21 +688,83 @@ class VacuumAssistantCard extends HTMLElement {
   }
 
   // -------------------------------------------------------------- modals ---
+  // The popup lives on document.body (not inside the card), so it isn't
+  // clipped or moved by the dashboard. It owns one history entry: the
+  // Android/browser back button closes it instead of acting on the page
+  // behind. It also closes on Escape, the X, a backdrop tap, or a swipe down.
   _showModal(title, bodyHtml) {
-    const host = this.shadowRoot.querySelector(".modal-host");
-    host.innerHTML = `<div class="modal"><div class="box">
-      <div class="head"><h2>${esc(title)}</h2><button class="icon-btn" data-action="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
-      <div class="body">${bodyHtml}</div></div></div>`;
-    host.querySelector(".modal").addEventListener("click", (e) => {
-      if (e.target.classList.contains("modal")) this._closeModal();
+    this._closeModal();
+    const el = document.createElement("div");
+    const root = el.attachShadow({ mode: "open" });
+    root.innerHTML = `<style>${BASE_CSS}${MODAL_CSS}</style>
+      <div class="modal ${this._layout()}"><div class="box" role="dialog" aria-label="${esc(title)}">
+        <div class="grab"></div>
+        <div class="head"><h2>${esc(title)}</h2>
+          <button class="icon-btn" data-close title="Close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+        <div class="body">${bodyHtml}</div></div></div>`;
+    root.addEventListener("click", (e) => {
+      const path = e.composedPath();
+      if (path[0].classList?.contains("modal") || path.some((n) => n.dataset && "close" in n.dataset)) this._closeModal();
     });
-    return host.querySelector(".body");
+    document.body.appendChild(el);
+    this._modal = el;
+
+    history.pushState({ vaModal: true }, "");
+    this._onPop = () => this._closeModal(true);
+    this._onKey = (e) => e.key === "Escape" && this._closeModal();
+    window.addEventListener("popstate", this._onPop);
+    window.addEventListener("keydown", this._onKey);
+    this._enableSwipeToClose(root.querySelector(".box"));
+    return root.querySelector(".body");
   }
 
-  _closeModal() {
+  /** Drag the sheet down (from its top, or when scrolled to the top) to close it. */
+  _enableSwipeToClose(box) {
+    let startY = null;
+    let dy = 0;
+    box.addEventListener(
+      "touchstart",
+      (e) => {
+        if (box.scrollTop > 0 || e.touches.length !== 1) return;
+        startY = e.touches[0].clientY;
+        dy = 0;
+        box.style.transition = "none";
+      },
+      { passive: true }
+    );
+    box.addEventListener(
+      "touchmove",
+      (e) => {
+        if (startY === null) return;
+        dy = e.touches[0].clientY - startY;
+        if (dy > 0) {
+          e.preventDefault(); // pull the sheet, don't scroll the page
+          box.style.transform = `translateY(${dy}px)`;
+        }
+      },
+      { passive: false }
+    );
+    const end = () => {
+      if (startY === null) return;
+      startY = null;
+      box.style.transition = "";
+      if (dy > Math.min(140, box.offsetHeight / 4)) this._closeModal();
+      else box.style.transform = "";
+    };
+    box.addEventListener("touchend", end);
+    box.addEventListener("touchcancel", end);
+  }
+
+  /** popped: the history entry is already gone (back button was used). */
+  _closeModal(popped = false) {
     clearInterval(this._mapTimer);
-    const host = this.shadowRoot.querySelector(".modal-host");
-    if (host) host.innerHTML = "";
+    this._mapTimer = null;
+    if (!this._modal) return;
+    window.removeEventListener("popstate", this._onPop);
+    window.removeEventListener("keydown", this._onKey);
+    this._modal.remove();
+    this._modal = null;
+    if (!popped && history.state?.vaModal) history.back();
   }
 
   async _openMap(robotId) {
@@ -1127,6 +1178,28 @@ const EDITOR_CSS = `
   .pic { border-radius: 6px; object-fit: cover; }
 `;
 
+const MODAL_CSS = `
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
+           justify-content: center; z-index: 9999; padding: 16px;
+           font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif));
+           color: var(--primary-text-color); }
+  .box { background: var(--card-background-color, #fff); border-radius: 16px; width: min(760px, 100%);
+         max-height: 92vh; overflow: auto; padding: 16px; transition: transform .2s ease;
+         overscroll-behavior: contain; }
+  .grab { display: none; width: 40px; height: 5px; border-radius: 3px; background: var(--divider-color); margin: -6px auto 10px; }
+  .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  h2 { margin: 0; font-size: 1.2em; }
+  h3 { margin: 16px 0 6px; font-size: 1em; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  .kpis div { display: flex; flex-direction: column; background: var(--secondary-background-color); border-radius: 10px; padding: 8px; }
+  .kpis b { font-size: 1.3em; }
+  /* mobile: bottom sheet you can swipe down */
+  .modal.mobile { align-items: flex-end; padding: 0; }
+  .modal.mobile .box { width: 100%; max-height: 92vh; border-radius: 16px 16px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .modal.mobile .grab { display: block; }
+  .modal.mobile table { font-size: .8em; }
+`;
+
 const CARD_CSS = `
   /* ---- desktop: rooms on the left, controls + robots on the right ---- */
   .desktop .layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 20px; align-items: start; }
@@ -1160,9 +1233,6 @@ const CARD_CSS = `
   .mobile .job-actions .btn { flex: 1; justify-content: center; padding: 10px; }
   .mobile .countdown { font-size: 1.4em; }
   .mobile .header .title { font-size: 1.15em; }
-  .modal-host.mobile .modal { padding: 0; }
-  .modal-host.mobile .box { width: 100%; height: 100%; max-height: 100vh; border-radius: 0; }
-  .modal-host.mobile table { font-size: .8em; }
   .content { padding: 12px 16px 16px; }
   .pad { padding: 8px 0; }
   .header { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
@@ -1235,10 +1305,6 @@ const CARD_CSS = `
   .bar div { height: 100%; background: var(--primary-color); transition: width 1s; }
   .job.stuck .bar div { background: var(--error-color, #db4437); }
   .job-actions { display: flex; gap: 8px; margin-top: 8px; }
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
-  .kpis div { display: flex; flex-direction: column; background: var(--secondary-background-color); border-radius: 10px; padding: 8px; }
-  .kpis b { font-size: 1.3em; }
-  h3 { margin: 16px 0 6px; font-size: 1em; }
 `;
 
 // ============================================================== THE PANEL ====
