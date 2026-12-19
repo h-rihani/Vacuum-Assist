@@ -196,6 +196,9 @@ function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
 // ------------------------------------------------------- floor grids ----
 const OTHER_FLOOR = "_other"; // layout key for rooms without a (known) floor
 const MAX_GRID_COLUMNS = 12;
+// Cell shapes for custom grids, width:height. The grid always fills the card width.
+const CELL_SHAPES = { "1:1": 1, "4:3": 4 / 3, "3:2": 1.5, "2:1": 2 };
+const cellRatio = (shape) => CELL_SHAPES[shape] || 1;
 
 /** Rooms grouped by floor, in display order. Shared by the card and its editor. */
 function floorGroups(state) {
@@ -269,12 +272,15 @@ function resolveGrid(layout, roomIds, priorityId = null) {
     cellsOf(t).forEach((c) => occupied.add(c));
     tiles[id] = t;
   }
-  return { columns, rows, tiles };
+  const grid = { columns, rows, tiles };
+  if (layout?.shape && layout.shape !== "1:1" && CELL_SHAPES[layout.shape]) grid.shape = layout.shape;
+  return grid;
 }
 
-/** Inline style for a grid container with square cells. */
-function gridStyle(columns, rows) {
-  return `grid-template-columns:repeat(${columns},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr));aspect-ratio:${columns}/${rows}`;
+/** Inline style for a grid container; cells keep the given shape (square by default). */
+function gridStyle(columns, rows, shape) {
+  const ratio = Math.round(columns * cellRatio(shape) * 1000) / 1000;
+  return `grid-template-columns:repeat(${columns},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr));aspect-ratio:${ratio}/${rows}`;
 }
 
 function tileStyle(t) {
@@ -566,15 +572,18 @@ class VacuumAssistantCard extends HTMLElement {
     const selected = new Set(s.selection.rooms);
     const multiRobot = s.robots.length > 1;
     const layoutKey = this._layout(); // "mobile" | "desktop"
-    const roomButton = (room, tile) => {
+    const roomButton = (room, tile, ratio = 1) => {
       const robot = this._robot(room.robot_id);
       const busy = robot?.busy;
       const running = robot?.job?.rooms.includes(room.id);
-      // bigger tiles get bigger icons
+      // bigger tiles get bigger icons; sizes are in cell widths (a cell is 1 wide, 1/ratio high)
+      const side = tile ? Math.min(tile.w, tile.h / ratio) : 1;
       const iconSize = tile
-        ? Math.min(64, 30 + 12 * (Math.min(tile.w, tile.h) - 1))
+        ? Math.round(Math.min(64, Math.max(20, 30 + 12 * (side - 1))))
         : layoutKey === "mobile" ? 24 : 30;
-      return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""}"
+      // clearly wider than tall: icon beside the name so short cells don't clip
+      const flat = tile && (tile.w * ratio) / tile.h >= 1.5;
+      return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""} ${flat ? "flat" : ""}"
           data-action="room" data-id="${esc(room.id)}" ${busy ? "disabled" : ""}
           ${tile ? `style="${tileStyle(tile)}"` : ""}
           title="${busy ? `${esc(robot.name)} is busy` : esc(room.name)}">
@@ -589,8 +598,9 @@ class VacuumAssistantCard extends HTMLElement {
         let body;
         if (layout) {
           const grid = resolveGrid(layout, g.rooms.map((r) => r.id));
-          body = `<div class="rooms grid" style="${gridStyle(grid.columns, grid.rows)}">${g.rooms
-            .map((room) => roomButton(room, grid.tiles[room.id]))
+          const ratio = cellRatio(grid.shape);
+          body = `<div class="rooms grid" style="${gridStyle(grid.columns, grid.rows, grid.shape)}">${g.rooms
+            .map((room) => roomButton(room, grid.tiles[room.id], ratio))
             .join("")}</div>`;
         } else {
           body = `<div class="rooms">${g.rooms.map((room) => roomButton(room, null)).join("")}</div>`;
@@ -938,9 +948,12 @@ class VacuumAssistantCardEditor extends HTMLElement {
               <span class="spacer"></span>
               <label>Columns <input type="number" min="1" max="${MAX_GRID_COLUMNS}" value="${grid.columns}" data-act="cols" data-floor="${esc(g.key)}"></label>
               <label>Rows <input type="number" min="${minRows(grid.columns, ids.length)}" value="${grid.rows}" data-act="rows" data-floor="${esc(g.key)}"></label>
+              <label>Shape <select data-act="shape" data-floor="${esc(g.key)}" title="Cell width:height">${Object.keys(CELL_SHAPES)
+                .map((sh) => `<option value="${sh}" ${(grid.shape || "1:1") === sh ? "selected" : ""}>${sh === "1:1" ? "Square" : sh}</option>`)
+                .join("")}</select></label>
               <button class="link" data-act="reset" data-floor="${esc(g.key)}">Reset</button>
             </div>
-            <div class="egrid" data-floor="${esc(g.key)}" style="${gridStyle(grid.columns, grid.rows)}">${cells.join("")}${tiles}</div>
+            <div class="egrid" data-floor="${esc(g.key)}" style="${gridStyle(grid.columns, grid.rows, grid.shape)}">${cells.join("")}${tiles}</div>
             <div class="muted small">${ids.length} area${ids.length > 1 ? "s" : ""}: at least ${minRows(grid.columns, ids.length)} row(s) with ${grid.columns} column(s).</div>
           </div>`;
         })
@@ -987,6 +1000,8 @@ class VacuumAssistantCardEditor extends HTMLElement {
     } else if (act === "rows") {
       const rows = Math.max(minRows(current.columns, ids.length), Math.floor(Number(el.value)) || 1);
       this._setFloorLayout(key, resolveGrid({ ...current, rows }, ids));
+    } else if (act === "shape") {
+      this._setFloorLayout(key, resolveGrid({ ...current, shape: el.value }, ids));
     }
   }
 
@@ -1173,6 +1188,8 @@ const EDITOR_CSS = `
   .fhead label { display: inline-flex; align-items: center; gap: 4px; font-size: .9em; }
   .fhead input[type=number] { width: 56px; font: inherit; padding: 4px; border-radius: 6px;
     border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
+  .fhead select { font: inherit; padding: 4px; border-radius: 6px;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .link { border: none; background: none; color: var(--primary-color); cursor: pointer; font: inherit; }
   .egrid { display: grid; gap: 4px; user-select: none; }
   .cell { border: 1px dashed var(--divider-color); border-radius: 8px; }
@@ -1260,6 +1277,9 @@ const CARD_CSS = `
   .rooms.grid { display: grid; }
   .rooms.grid .room { min-height: 0; min-width: 0; height: 100%; justify-content: center; overflow: hidden; }
   .rooms.grid .room .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rooms.grid .room.flat { flex-direction: row; gap: 6px; padding: 4px 8px; }
+  .rooms.grid .room.flat .name { flex: 0 1 auto; min-width: 0; }
+  .rooms.grid .room.flat .robot-tag { display: none; }
   .room.sel { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3,169,244), .15); }
   .room.sel ha-icon { color: var(--primary-color); }
   .room.running::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px;

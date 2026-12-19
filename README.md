@@ -49,7 +49,7 @@ robots:                      # optional pictures, keyed by vacuum entity
 # floor_layouts:              # optional per-floor grids, easiest to build in the visual editor
 #   <floor id>:
 #     desktop: { columns: 6, rows: 2, tiles: { <room id>: { x: 0, y: 0, w: 2, h: 2 } } }
-#     mobile:  { columns: 4, rows: 3, tiles: { ... } }
+#     mobile:  { columns: 4, rows: 3, shape: "2:1", tiles: { ... } }   # shape: cell width:height, 1:1 | 4:3 | 3:2 | 2:1
 ```
 
 ## Services
