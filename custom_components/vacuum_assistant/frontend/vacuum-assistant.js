@@ -571,7 +571,9 @@ class VacuumAssistantCard extends HTMLElement {
       const busy = robot?.busy;
       const running = robot?.job?.rooms.includes(room.id);
       // bigger tiles get bigger icons
-      const iconSize = tile ? Math.min(64, 30 + 12 * (Math.min(tile.w, tile.h) - 1)) : 30;
+      const iconSize = tile
+        ? Math.min(64, 30 + 12 * (Math.min(tile.w, tile.h) - 1))
+        : layoutKey === "mobile" ? 24 : 30;
       return `<button class="room ${selected.has(room.id) ? "sel" : ""} ${running ? "running" : ""}"
           data-action="room" data-id="${esc(room.id)}" ${busy ? "disabled" : ""}
           ${tile ? `style="${tileStyle(tile)}"` : ""}
@@ -1222,8 +1224,8 @@ const CARD_CSS = `
 
   /* ---- mobile: single column, big touch targets ---- */
   .mobile.content { padding: 10px 12px 12px; }
-  .mobile .rooms { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
-  .mobile .room { padding: 8px 4px 6px; border-radius: 12px; min-height: 72px; }
+  .mobile .rooms { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+  .mobile .room { padding: 6px 4px 5px; border-radius: 12px; min-height: 58px; gap: 2px; }
   .mobile .room .name { font-size: .8em; }
   .mobile .icon-btn { padding: 10px; }
   .mobile .seg { grid-template-columns: repeat(2, 1fr); }
