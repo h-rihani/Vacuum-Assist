@@ -199,6 +199,9 @@ const MAX_GRID_COLUMNS = 12;
 // Cell shapes for custom grids, width:height. The grid always fills the card width.
 const CELL_SHAPES = { "1:1": 1, "4:3": 4 / 3, "3:2": 1.5, "2:1": 2 };
 const cellRatio = (shape) => CELL_SHAPES[shape] || 1;
+// Preset floor tints (any #rrggbb also works via the custom picker)
+const TINTS = ["#2196f3", "#009688", "#4caf50", "#cddc39", "#ffc107", "#ff9800", "#f44336", "#9c27b0"];
+const validTint = (c) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : null);
 
 /** Rooms grouped by floor, in display order. Shared by the card and its editor. */
 function floorGroups(state) {
@@ -605,7 +608,8 @@ class VacuumAssistantCard extends HTMLElement {
         } else {
           body = `<div class="rooms">${g.rooms.map((room) => roomButton(room, null)).join("")}</div>`;
         }
-        return `<div class="floor">
+        const tint = validTint(this._config.floor_tints?.[g.key]);
+        return `<div class="floor ${tint ? "tinted" : ""}" ${tint ? `style="--tint:${tint}"` : ""}>
           ${g.name ? `<button class="floor-title" data-action="floor" data-id="${esc(g.id)}">${esc(g.name)}</button>` : ""}
           ${body}</div>`;
       })
@@ -912,14 +916,15 @@ class VacuumAssistantCardEditor extends HTMLElement {
     if (!host || this._drag) return; // never rebuild under a dragging finger
     const groups = this._state ? floorGroups(this._state) : [];
     if (!groups.length) {
-      host.innerHTML = `<h3>Floor layouts</h3><div class="muted">Map rooms in the Vacuum Assistant panel to arrange them here.</div>`;
+      host.innerHTML = `<h3>Floors</h3><div class="muted">Map rooms in the Vacuum Assistant panel to arrange them here.</div>`;
       return;
     }
     const mode = this._editMode;
     host.innerHTML = `
-      <h3>Floor layouts</h3>
+      <h3>Floors</h3>
       <div class="muted">Arrange each floor's area buttons on a grid. Drag a tile to move it, drag its corner to resize it.
-        Mobile and desktop have separate grids; floors without one use the automatic layout.</div>
+        Mobile and desktop have separate grids; floors without one use the automatic layout.
+        The tint applies to both.</div>
       <div class="modes">
         <button class="${mode === "desktop" ? "on" : ""}" data-act="mode" data-mode="desktop">Desktop</button>
         <button class="${mode === "mobile" ? "on" : ""}" data-act="mode" data-mode="mobile">Mobile</button>
@@ -928,10 +933,25 @@ class VacuumAssistantCardEditor extends HTMLElement {
         .map((g) => {
           const layout = this._floorLayout(g.key);
           const ids = g.rooms.map((r) => r.id);
+          const fkey = esc(g.key);
+          const tint = validTint(this._config.floor_tints?.[g.key]);
+          const custom = tint && !TINTS.includes(tint.toLowerCase());
+          const tintRow = `<div class="tints">
+            <span class="muted">Tint</span>
+            <button class="sw none ${tint ? "" : "on"}" data-act="tint" data-floor="${fkey}" data-color="" title="Default (no tint)">
+              <ha-icon icon="mdi:cancel"></ha-icon></button>
+            ${TINTS.map(
+              (c) => `<button class="sw ${tint?.toLowerCase() === c ? "on" : ""}" style="background:${c}"
+                data-act="tint" data-floor="${fkey}" data-color="${c}" title="${c}"></button>`
+            ).join("")}
+            <label class="sw pick ${custom ? "on" : ""}" title="Custom color" ${custom ? `style="background:${tint}"` : ""}>
+              ${custom ? "" : `<ha-icon icon="mdi:palette"></ha-icon>`}
+              <input type="color" data-act="tint-custom" data-floor="${fkey}" value="${tint || "#2196f3"}"></label>
+          </div>`;
           const head = `<div class="fhead">
             <b>${esc(g.name || "Rooms")}</b>
-            <label><input type="checkbox" data-act="toggle" data-floor="${esc(g.key)}" ${layout ? "checked" : ""}> Custom grid</label>`;
-          if (!layout) return `<div class="fblock">${head}</div></div>`;
+            <label><input type="checkbox" data-act="toggle" data-floor="${fkey}" ${layout ? "checked" : ""}> Custom grid</label>`;
+          if (!layout) return `<div class="fblock">${head}</div>${tintRow}</div>`;
           const grid = resolveGrid(layout, ids);
           const cells = [];
           for (let y = 0; y < grid.rows; y++) {
@@ -948,11 +968,12 @@ class VacuumAssistantCardEditor extends HTMLElement {
               <span class="spacer"></span>
               <label>Columns <input type="number" min="1" max="${MAX_GRID_COLUMNS}" value="${grid.columns}" data-act="cols" data-floor="${esc(g.key)}"></label>
               <label>Rows <input type="number" min="${minRows(grid.columns, ids.length)}" value="${grid.rows}" data-act="rows" data-floor="${esc(g.key)}"></label>
-              <label>Shape <select data-act="shape" data-floor="${esc(g.key)}" title="Cell width:height">${Object.keys(CELL_SHAPES)
+              <label>Shape <select data-act="shape" data-floor="${fkey}" title="Cell width:height">${Object.keys(CELL_SHAPES)
                 .map((sh) => `<option value="${sh}" ${(grid.shape || "1:1") === sh ? "selected" : ""}>${sh === "1:1" ? "Square" : sh}</option>`)
                 .join("")}</select></label>
               <button class="link" data-act="reset" data-floor="${esc(g.key)}">Reset</button>
             </div>
+            ${tintRow}
             <div class="egrid" data-floor="${esc(g.key)}" style="${gridStyle(grid.columns, grid.rows, grid.shape)}">${cells.join("")}${tiles}</div>
             <div class="muted small">${ids.length} area${ids.length > 1 ? "s" : ""}: at least ${minRows(grid.columns, ids.length)} row(s) with ${grid.columns} column(s).</div>
           </div>`;
@@ -974,7 +995,23 @@ class VacuumAssistantCardEditor extends HTMLElement {
     } else if (el.dataset.act === "reset") {
       const g = this._groupFor(key);
       if (g) this._setFloorLayout(key, this._defaultLayout(g));
+    } else if (el.dataset.act === "tint") {
+      this._setFloorTint(key, el.dataset.color || null);
     }
+  }
+
+  /** config.floor_tints[floorKey] = "#rrggbb"; null removes it (default look). */
+  _setFloorTint(key, color) {
+    this._commit(); // flush a pending text edit first
+    const tints = { ...(this._config.floor_tints || {}) };
+    if (validTint(color)) tints[key] = color.toLowerCase();
+    else delete tints[key];
+    const config = { ...this._config };
+    if (Object.keys(tints).length) config.floor_tints = tints;
+    else delete config.floor_tints;
+    this._config = config;
+    this._renderLayouts();
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }
 
   _defaultLayout(group) {
@@ -990,6 +1027,10 @@ class VacuumAssistantCardEditor extends HTMLElement {
     const ids = g.rooms.map((r) => r.id);
     if (act === "toggle") {
       this._setFloorLayout(key, el.checked ? this._defaultLayout(g) : null);
+      return;
+    }
+    if (act === "tint-custom") {
+      this._setFloorTint(key, el.value);
       return;
     }
     const current = resolveGrid(this._floorLayout(key), ids);
@@ -1191,6 +1232,13 @@ const EDITOR_CSS = `
   .fhead select { font: inherit; padding: 4px; border-radius: 6px;
     border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .link { border: none; background: none; color: var(--primary-color); cursor: pointer; font: inherit; }
+  .tints { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .tints .muted { margin-right: 4px; }
+  .sw { position: relative; width: 24px; height: 24px; border-radius: 50%; padding: 0; cursor: pointer;
+    border: 1px solid var(--divider-color); display: inline-flex; align-items: center; justify-content: center;
+    background: none; color: var(--secondary-text-color); --mdc-icon-size: 16px; box-sizing: border-box; }
+  .sw.on { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .sw.pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: none; padding: 0; }
   .egrid { display: grid; gap: 4px; user-select: none; }
   .cell { border: 1px dashed var(--divider-color); border-radius: 8px; }
   .etile { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -1280,6 +1328,8 @@ const CARD_CSS = `
   .rooms.grid .room.flat { flex-direction: row; gap: 6px; padding: 4px 8px; }
   .rooms.grid .room.flat .name { flex: 0 1 auto; min-width: 0; }
   .rooms.grid .room.flat .robot-tag { display: none; }
+  /* optional light tint to group a floor's rooms */
+  .floor.tinted { background: color-mix(in srgb, var(--tint) 10%, transparent); border-radius: 16px; padding: 6px 10px 10px; }
   .room.sel { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3,169,244), .15); }
   .room.sel ha-icon { color: var(--primary-color); }
   .room.running::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px;

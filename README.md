@@ -34,7 +34,7 @@ pick rooms / mode / passes on one card, and follow every robot with a live, lear
    panel and in notifications (empty = the HA entity name).
 
 The card is loaded automatically (no Lovelace resource needed). Add it from the dashboard card picker
-and configure it in the visual editor (title, layout, robot rows on/off, a picture per robot), or in YAML:
+and configure it in the visual editor (title, layout, robot rows on/off, a picture per robot, per-floor grids and tints), or in YAML:
 
 ```yaml
 type: custom:vacuum-assistant-card
@@ -50,6 +50,8 @@ robots:                      # optional pictures, keyed by vacuum entity
 #   <floor id>:
 #     desktop: { columns: 6, rows: 2, tiles: { <room id>: { x: 0, y: 0, w: 2, h: 2 } } }
 #     mobile:  { columns: 4, rows: 3, shape: "2:1", tiles: { ... } }   # shape: cell width:height, 1:1 | 4:3 | 3:2 | 2:1
+# floor_tints:                # optional light background per floor
+#   <floor id>: "#4caf50"
 ```
 
 ## Services
