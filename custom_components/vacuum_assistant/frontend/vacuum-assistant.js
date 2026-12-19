@@ -624,16 +624,14 @@ class VacuumAssistantCard extends HTMLElement {
           <ha-icon icon="${m.icon}"></ha-icon><span>${m.label}</span></button>`
       ).join("")}</div>
       <div class="row">
-        <div class="passes" role="radiogroup" aria-label="Passes">${[1, 2, 3]
+        <div class="pseg" role="radiogroup" aria-label="Passes">${[1, 2, 3]
           .map((n) => {
             const on = sel.passes === n;
-            return `<button class="pass ${on ? "on" : ""}" role="radio" aria-checked="${on}" data-action="passes" data-id="${n}"
-                ${n > maxPasses ? "disabled title=\"Not supported by the robot(s)\"" : ""}>
-              <ha-icon icon="mdi:numeric-${n}-circle${on ? "" : "-outline"}"></ha-icon>
-              <span>${n === 1 ? "pass" : "passes"}</span></button>`;
+            const title = n > maxPasses ? "Not supported by the robot(s)" : `${n} pass${n > 1 ? "es" : ""}`;
+            return `<button class="${on ? "on" : ""}" role="radio" aria-checked="${on}" data-action="passes" data-id="${n}"
+                title="${title}" ${n > maxPasses ? "disabled" : ""}>${n}×</button>`;
           })
           .join("")}</div>
-        <span class="spacer"></span>
         ${hasRooms ? `<button class="icon-btn" data-action="clear" title="Clear selection"><ha-icon icon="mdi:selection-off"></ha-icon></button>` : ""}
       </div>
       ${hasRooms ? `<div class="estimate">
@@ -1233,8 +1231,7 @@ const CARD_CSS = `
                                     font-size: .9em; border-bottom: 1px solid var(--divider-color); }
   .mobile .seg button:nth-child(2n) { border-right: none; }
   .mobile .seg button:nth-last-child(-n+2) { border-bottom: none; }
-  .mobile .passes { flex: 1; }
-  .mobile .pass { flex: 1; justify-content: center; padding: 10px 8px; }
+  .mobile .pseg button { padding: 10px 4px; }
   .mobile .plan { flex-direction: column; gap: 0; margin-top: 4px; }
   .mobile .start { position: sticky; bottom: 8px; z-index: 1; padding: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
   .mobile .robots { margin-top: 12px; }
@@ -1270,14 +1267,12 @@ const CARD_CSS = `
   .row { display: flex; align-items: center; gap: 8px; }
   .seg { display: grid; grid-template-columns: repeat(4, 1fr); border-radius: 12px; overflow: hidden;
          border: 1px solid var(--divider-color); }
-  .passes { display: flex; gap: 8px; flex-wrap: wrap; }
-  .pass { display: inline-flex; align-items: center; gap: 4px; padding: 6px 14px 6px 8px; border-radius: 999px;
-          border: 1px solid var(--divider-color); background: var(--secondary-background-color); font-size: .9em;
-          transition: background .15s, color .15s; }
-  .pass ha-icon { --mdc-icon-size: 22px; color: var(--primary-color); }
-  .pass.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent;
-             box-shadow: 0 2px 6px rgba(0,0,0,.2); }
-  .pass.on ha-icon { color: inherit; }
+  .pseg { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 12px; overflow: hidden;
+          border: 1px solid var(--divider-color); }
+  .pseg button { border: none; border-right: 1px solid var(--divider-color); background: none; padding: 8px 4px;
+                 font: inherit; font-weight: 600; transition: background .15s, color .15s; }
+  .pseg button:last-child { border-right: none; }
+  .pseg button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
   .seg button { border: none; background: none; padding: 8px 4px; display: flex; flex-direction: column;
                 align-items: center; gap: 2px; font-size: .8em; border-right: 1px solid var(--divider-color); }
   .seg button:last-child { border-right: none; }
