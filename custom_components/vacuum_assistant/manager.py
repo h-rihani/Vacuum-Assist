@@ -70,6 +70,7 @@ _LOGGER = logging.getLogger(__name__)
 BUSY_STATES = (STATE_CLEANING, STATE_RETURNING, STATE_PAUSED, STATE_ERROR)
 STATUS_TIMEOUT = 5  # seconds, for the frequent status polls
 EXTERNAL_RUN_WEIGHT = 0.5  # learned runs started in Valetudo (passes were guessed)
+RESTART_TIME_DROP = 60  # s; current-statistics time going back this much = new run
 MAX_HISTORY_PER_ROBOT = 200
 
 
@@ -679,11 +680,12 @@ class VacuumAssistantManager:
         rt = self.runtime.get(robot_id)
         if job is None or robot is None or rt is None:
             return
-        area = None
+        area = stats_time = None
         if CAP_CURRENT_STATS in rt.capabilities:
             try:
                 stats = await rt.client.current_stats(timeout=STATUS_TIMEOUT)
                 area = stat_value(stats, "area")
+                stats_time = stat_value(stats, "time")
             except ValetudoError:
                 pass
         ha_state = self.hass.states.get(robot["entity_id"])
@@ -707,8 +709,26 @@ class VacuumAssistantManager:
                 battery = status["battery"]
         if job is not self.jobs.get(robot_id) or state is None:
             return  # job stopped/replaced while we were waiting on the robot
+        if (
+            state == STATE_CLEANING
+            and job.seen_cleaning
+            and job.phase != "active"
+            and stats_time is not None
+            and job.stats_time is not None
+            and stats_time + RESTART_TIME_DROP < job.stats_time
+        ):
+            # Valetudo's current statistics restarted: the run was stopped and a
+            # new one started (a resume keeps counting). Close the old job and
+            # track the new run on its own.
+            self._end_restarted_job(job)
+            self.hass.async_create_task(self._async_maybe_adopt(robot_id))
+            self._save()
+            self.notify()
+            return
         if area is not None:
             job.update_area(area / 10000)
+        if stats_time is not None:
+            job.stats_time = max(job.stats_time or 0.0, stats_time)
         if job.source == "valetudo":
             self._update_external_estimate(job)
         error = status["error"] if status else None
@@ -727,6 +747,14 @@ class VacuumAssistantManager:
         if notify:
             self._save()
             self.notify()
+
+    def _end_restarted_job(self, job: Job) -> None:
+        if job.phase == "finishing":
+            self._finish_job(job)  # it had ended; the restart came after
+            return
+        _LOGGER.info("Run on %s not recorded (stopped and restarted)", job.robot_id)
+        self.jobs.pop(job.robot_id, None)
+        persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_stuck_{job.robot_id}")
 
     async def _async_notify_stuck(self, robot: dict, state: Any) -> None:
         attrs = state.attributes if state is not None else {}
@@ -919,6 +947,7 @@ class VacuumAssistantManager:
             job.phase = "active"
             job.phase_since = now
             job.active_seconds = elapsed
+            job.stats_time = elapsed or None
             job.update_area(area_now)
             self._update_external_estimate(job)
             self.jobs[robot_id] = job

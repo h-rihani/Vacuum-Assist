@@ -6,7 +6,9 @@ Phases:
     washing   - docked mid-task while the dock washes the mop (counted)
     paused    - paused by a user (not counted)
     stuck     - robot in error state (not counted); notified after 30 s. Minor
-                errors such as "Low battery" are not stuck.
+                errors such as "Low battery" are not stuck. Once cleared, the
+                job waits (paused) and continues as the same run when the
+                robot cleans again
     charging  - docked mid-task to recharge, will resume (not counted)
     finishing - docked and done; becomes "completed" after a confirmation delay
 
@@ -82,7 +84,9 @@ class Job:
     learnable: bool = True  # may be recorded in the history
     passes_guessed: bool = False
     pass_area_m2: float | None = None  # area of one pass, for live pass bumps
+    error_pending: bool = False  # hit an error; cleared once it cleans again
     stuck_notified: bool = False
+    stats_time: float | None = None  # Valetudo current-statistics time, to spot restarts
 
     def __post_init__(self) -> None:
         if not self.phase_since:
@@ -170,6 +174,8 @@ class Job:
             return unstuck
         if state in (STATE_CLEANING, STATE_RETURNING):
             self.seen_cleaning = True
+            if state == STATE_CLEANING:
+                self.error_pending = False  # recovered and resumed: same run
             self._set_phase("active", now)
             return unstuck
         if state == STATE_PAUSED:
@@ -177,17 +183,19 @@ class Job:
             return unstuck
         if state == STATE_ERROR:
             self._set_phase("stuck", now)
+            self.error_pending = True
             if not self.stuck_notified and now - self.phase_since >= STUCK_NOTIFY_SECONDS:
                 self.stuck_notified = True
                 return EVENT_STUCK
             return None
+        if state == STATE_IDLE and self.error_pending:
+            # error cleared but not resumed yet: wait for the user (timer paused)
+            self._set_phase("paused", now)
+            return unstuck
         if state not in (STATE_DOCKED, STATE_IDLE):
             return None  # unavailable / unknown: ignore
         if not self.seen_cleaning:
             return None  # command not picked up yet
-
-        if self.phase == "stuck":
-            self.invalid_reason = "ended while in error"
 
         if dock_busy and resumable is not False:
             self._set_phase("washing", now)
@@ -250,6 +258,8 @@ class Job:
         self.area_m2 = max(self.area_m2 or 0.0, area_m2)
 
     def is_valid(self) -> bool:
+        if self.error_pending and not self.invalid_reason:
+            self.invalid_reason = "ended after an error without resuming"
         if self.invalid_reason or self.duration is None:
             return False
         if self.expected_area_m2 and self.area_m2 is not None:

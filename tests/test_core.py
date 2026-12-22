@@ -27,14 +27,15 @@ def test_job_excludes_stuck_time_and_completes_after_grace():
     job.on_state("cleaning", 10)
     assert job.on_state("error", 100) is None          # notify only if it lasts
     assert job.on_state("error", 130) == EVENT_STUCK
-    job.on_state("cleaning", 400)      # 300 s stuck
-    job.on_state("returning", 500)
-    job.on_state("docked", 550)
-    assert job.tick(600, grace=120, start_timeout=180) is None
-    assert job.tick(700, grace=120, start_timeout=180) == RESULT_COMPLETED
+    job.on_state("idle", 300)          # freed by hand: waits, timer paused
+    assert job.tick(1000, grace=120, start_timeout=180) is None
+    job.on_state("cleaning", 1000)     # resumed: same run
+    job.on_state("returning", 1100)
+    job.on_state("docked", 1150)
+    assert job.tick(1300, grace=120, start_timeout=180) == RESULT_COMPLETED
     assert job.is_valid()
-    assert job.duration == 550 - 300
-    assert job.stuck_seconds == 300
+    assert job.duration == 100 + 150  # "starting" (0-10 s) counts too
+    assert job.stuck_seconds == 200
 
 
 def test_low_battery_error_is_not_stuck():
