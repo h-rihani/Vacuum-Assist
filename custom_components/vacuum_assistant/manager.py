@@ -679,18 +679,14 @@ class VacuumAssistantManager:
         rt = self.runtime.get(robot_id)
         if job is None or robot is None or rt is None:
             return
+        area = None
         if CAP_CURRENT_STATS in rt.capabilities:
             try:
-                area = stat_value(
-                    await rt.client.current_stats(timeout=STATUS_TIMEOUT), "area"
-                )
-                if area is not None:
-                    job.update_area(area / 10000)
+                stats = await rt.client.current_stats(timeout=STATUS_TIMEOUT)
+                area = stat_value(stats, "area")
             except ValetudoError:
                 pass
         ha_state = self.hass.states.get(robot["entity_id"])
-        if job.source == "valetudo":
-            self._update_external_estimate(job)
         state = ha_state.state if ha_state else None
         battery = ha_state.attributes.get("battery_level") if ha_state else None
         resumable: bool | None = None
@@ -711,8 +707,18 @@ class VacuumAssistantManager:
                 battery = status["battery"]
         if job is not self.jobs.get(robot_id) or state is None:
             return  # job stopped/replaced while we were waiting on the robot
+        if area is not None:
+            job.update_area(area / 10000)
+        if job.source == "valetudo":
+            self._update_external_estimate(job)
+        error = status["error"] if status else None
         ev = job.on_state(
-            state, time.time(), resumable=resumable, dock_busy=dock_busy, battery=battery
+            state,
+            time.time(),
+            resumable=resumable,
+            dock_busy=dock_busy,
+            battery=battery,
+            error=error,
         )
         if ev == EVENT_STUCK:
             self.hass.async_create_task(self._async_notify_stuck(robot, ha_state))

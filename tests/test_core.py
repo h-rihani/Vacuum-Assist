@@ -25,7 +25,8 @@ def test_job_excludes_stuck_time_and_completes_after_grace():
               expected_area_m2=None, created_at=0)
     job.on_state("docked", 1)          # still starting, ignored
     job.on_state("cleaning", 10)
-    assert job.on_state("error", 100) == EVENT_STUCK
+    assert job.on_state("error", 100) is None          # notify only if it lasts
+    assert job.on_state("error", 130) == EVENT_STUCK
     job.on_state("cleaning", 400)      # 300 s stuck
     job.on_state("returning", 500)
     job.on_state("docked", 550)
@@ -34,6 +35,18 @@ def test_job_excludes_stuck_time_and_completes_after_grace():
     assert job.is_valid()
     assert job.duration == 550 - 300
     assert job.stuck_seconds == 300
+
+
+def test_low_battery_error_is_not_stuck():
+    job = Job("r", ["A"], ["1"], "vacuum", "vacuum", 1, predicted=600,
+              expected_area_m2=None, created_at=0)
+    job.on_state("cleaning", 10)
+    low = {"level": "info", "subsystem": "power", "message": "Low battery"}
+    assert job.on_state("error", 100, error=low) is None
+    assert job.on_state("error", 200, error=low) is None
+    assert job.phase == "charging"
+    job.on_state("cleaning", 300)
+    assert job.active_seconds == 100 and job.charging_seconds == 200
 
 
 def test_dock_trip_mid_job_does_not_finish():

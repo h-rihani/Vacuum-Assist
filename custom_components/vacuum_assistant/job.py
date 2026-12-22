@@ -5,7 +5,8 @@ Phases:
     active    - cleaning / returning
     washing   - docked mid-task while the dock washes the mop (counted)
     paused    - paused by a user (not counted)
-    stuck     - robot in error state (not counted)
+    stuck     - robot in error state (not counted); notified after 30 s. Minor
+                errors such as "Low battery" are not stuck.
     charging  - docked mid-task to recharge, will resume (not counted)
     finishing - docked and done; becomes "completed" after a confirmation delay
 
@@ -45,6 +46,8 @@ LOW_BATTERY = 30  # % at docking: below this, assume a recharge (heuristic)
 INCOMPLETE_AREA_RATIO = 0.85  # cleaned/expected below this: assume a recharge
 FULL_CHARGE_WAIT = 600  # heuristic charging: full battery this long = finished
 MAX_CHARGING_SECONDS = 8 * 3600  # give up on a job charging longer than this
+STUCK_NOTIFY_SECONDS = 30  # notify only if the error lasts (ignores short blips)
+MINOR_ERROR_LEVELS = ("info", "none")  # e.g. Valetudo's "Low battery" (level info)
 
 
 @dataclass
@@ -79,6 +82,7 @@ class Job:
     learnable: bool = True  # may be recorded in the history
     passes_guessed: bool = False
     pass_area_m2: float | None = None  # area of one pass, for live pass bumps
+    stuck_notified: bool = False
 
     def __post_init__(self) -> None:
         if not self.phase_since:
@@ -139,16 +143,31 @@ class Job:
         resumable: bool | None = None,
         dock_busy: bool = False,
         battery: float | None = None,
+        error: dict | None = None,
     ) -> str | None:
         """Feed the robot status. Returns an event, if any.
 
         resumable: True/False when the robot reports Valetudo's RESUMABLE flag,
                    None when it is unknown for this robot.
         dock_busy: the dock is washing the mop.
+        error: Valetudo's error ({level, subsystem, message}) when state is error;
+               minor ones (e.g. "Low battery") never count as stuck.
         """
-        was_stuck = self.phase == "stuck"
-        unstuck = EVENT_UNSTUCK if was_stuck else None
+        unstuck = None
+        if self.phase == "stuck" and state != STATE_ERROR:
+            unstuck = EVENT_UNSTUCK if self.stuck_notified else None
+            self.stuck_notified = False
 
+        if state == STATE_ERROR and self._is_minor_error(error, battery):
+            # low battery & co.: the robot handles it (usually by recharging)
+            low_power = (error or {}).get("subsystem") == "power" or (
+                battery is not None and battery <= LOW_BATTERY
+            )
+            self._set_phase("charging" if low_power else "paused", now)
+            if low_power:
+                self.charging_by_heuristic = True  # ends if it sits fully charged
+                self.full_since = (self.full_since or now) if (battery or 0) >= 100 else None
+            return unstuck
         if state in (STATE_CLEANING, STATE_RETURNING):
             self.seen_cleaning = True
             self._set_phase("active", now)
@@ -158,13 +177,16 @@ class Job:
             return unstuck
         if state == STATE_ERROR:
             self._set_phase("stuck", now)
-            return None if was_stuck else EVENT_STUCK
+            if not self.stuck_notified and now - self.phase_since >= STUCK_NOTIFY_SECONDS:
+                self.stuck_notified = True
+                return EVENT_STUCK
+            return None
         if state not in (STATE_DOCKED, STATE_IDLE):
             return None  # unavailable / unknown: ignore
         if not self.seen_cleaning:
             return None  # command not picked up yet
 
-        if was_stuck:
+        if self.phase == "stuck":
             self.invalid_reason = "ended while in error"
 
         if dock_busy and resumable is not False:
@@ -187,6 +209,13 @@ class Job:
             else:
                 self.full_since = None
         return unstuck
+
+    @staticmethod
+    def _is_minor_error(error: dict | None, battery: float | None) -> bool:
+        if error:
+            return error.get("level") in MINOR_ERROR_LEVELS
+        # no details (e.g. HA state only): a low battery explains the error
+        return battery is not None and battery <= LOW_BATTERY
 
     def _looks_like_recharge(self, battery: float | None) -> bool:
         if battery is not None and battery <= LOW_BATTERY:
