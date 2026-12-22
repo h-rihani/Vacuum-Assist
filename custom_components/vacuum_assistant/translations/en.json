@@ -17,6 +17,7 @@
         "menu_options": {
           "add_robot": "Add a robot",
           "robot_alias": "Rename a robot (alias)",
+          "robot_camera": "Set a robot's map camera",
           "map_segments": "Map Valetudo segments to rooms",
           "remove_robot": "Remove a robot",
           "settings": "Settings"
@@ -34,7 +35,8 @@
           "name": "Alias (name shown on the card)",
           "url": "Valetudo URL",
           "username": "Username",
-          "password": "Password"
+          "password": "Password",
+          "camera_entity": "Map camera (optional, e.g. MQTT Vacuum Camera)"
         }
       },
       "map_segments": {
@@ -53,6 +55,17 @@
         "title": "Robot alias",
         "description": "Name used for {entity} on the card, in the panel and in notifications. Leave empty to use the Home Assistant entity name.",
         "data": { "alias": "Alias" }
+      },
+      "robot_camera": {
+        "title": "Map camera",
+        "data": { "robot_id": "Robot" }
+      },
+      "robot_camera_edit": {
+        "title": "Map camera for {robot}",
+        "description": "Optional camera entity that renders this robot's map (e.g. MQTT Vacuum Camera). The card's map popup then shows the camera, with a switch to the built-in map. Leave empty to use the built-in map only.",
+        "data": {
+          "camera_entity": "Map camera"
+        }
       },
       "remove_robot": {
         "title": "Remove a robot",

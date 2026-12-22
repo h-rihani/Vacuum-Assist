@@ -57,7 +57,14 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
         return self.config_entry.runtime_data
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        options = ["add_robot", "robot_alias", "map_segments", "remove_robot", "settings"]
+        options = [
+            "add_robot",
+            "robot_alias",
+            "robot_camera",
+            "map_segments",
+            "remove_robot",
+            "settings",
+        ]
         if not self.manager.data["robots"]:
             options = ["add_robot", "settings"]
         return self.async_show_menu(step_id="init", menu_options=options)
@@ -120,6 +127,7 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
                     errors["base"] = "already_configured"
                 else:
                     self._robot_id = robot["id"]
+                    self.manager.set_robot_camera(robot["id"], user_input.get("camera_entity"))
                     return await self.async_step_map_robot()
         return self.async_show_form(
             step_id="robot_connection",
@@ -131,6 +139,7 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
                     vol.Optional("password"): selector.TextSelector(
                         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                     ),
+                    **_camera_fields(_guess_camera(self.hass, self._entity_id)),
                 }
             ),
             errors=errors,
@@ -234,6 +243,32 @@ class VacuumAssistantOptionsFlow(OptionsFlow):
             description_placeholders={"entity": robot["entity_id"]},
         )
 
+    # ---------------------------------------------------------- robot camera --
+    async def async_step_robot_camera(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            self._robot_id = user_input["robot_id"]
+            return await self.async_step_robot_camera_edit()
+        return self.async_show_form(step_id="robot_camera", data_schema=self._robot_selector_schema())
+
+    async def async_step_robot_camera_edit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        robot = self.manager.robot(self._robot_id)
+        if robot is None:
+            return self.async_abort(reason="unknown_robot")
+        if user_input is not None:
+            self.manager.set_robot_camera(self._robot_id, user_input.get("camera_entity"))
+            return self.async_create_entry(data={})
+        # pre-filled only: the user can clear it to use the built-in map
+        current = robot.get("camera_entity") or _guess_camera(self.hass, robot["entity_id"])
+        return self.async_show_form(
+            step_id="robot_camera_edit",
+            data_schema=vol.Schema(_camera_fields(current)),
+            description_placeholders={"robot": robot["name"]},
+        )
+
     # --------------------------------------------------------- remove robot --
     async def async_step_remove_robot(
         self, user_input: dict[str, Any] | None = None
@@ -289,3 +324,24 @@ def _guess_room(manager, robot_id: str, segment_name: str) -> str | None:
         if room["name"].strip().lower() == name and owner in (None, robot_id):
             return room["id"]
     return None
+
+
+def _camera_fields(suggested: str | None) -> dict:
+    """Optional camera entity (shared by add/edit steps)."""
+    return {
+        vol.Optional("camera_entity", description={"suggested_value": suggested}): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="camera")
+        ),
+    }
+
+
+def _guess_camera(hass, vacuum_entity_id: str) -> str | None:
+    """Suggest the camera that renders this vacuum's map, e.g. MQTT Vacuum
+    Camera's ``camera.<vacuum>_camera``. Returns None when nothing matches."""
+    obj = vacuum_entity_id.split(".", 1)[-1]
+    cameras = hass.states.async_entity_ids("camera")
+    for candidate in (f"camera.{obj}_camera", f"camera.{obj}"):
+        if candidate in cameras:
+            return candidate
+    matches = [c for c in cameras if obj in c.split(".", 1)[-1]]
+    return matches[0] if len(matches) == 1 else None

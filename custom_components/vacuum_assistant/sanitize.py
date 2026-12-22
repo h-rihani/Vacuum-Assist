@@ -77,6 +77,8 @@ def sanitize_data(raw: Any) -> tuple[dict, list[str]]:
             str(s): room for s, room in seg_map.items() if isinstance(room, str) and room in room_ids
         }
         r["reports_resumable"] = r.get("reports_resumable") is True
+        cam = r.get("camera_entity")
+        r["camera_entity"] = cam if isinstance(cam, str) and cam.startswith("camera.") else None
 
     sel = data.get("selection") if isinstance(data.get("selection"), dict) else {}
     selection = {

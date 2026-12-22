@@ -822,11 +822,26 @@ class VacuumAssistantCard extends HTMLElement {
 
   async _openMap(robotId) {
     const robot = this._robot(robotId);
-    const body = this._showModal(`${robot?.name || ""} – Map`, `<div class="map-wrap"><canvas></canvas></div><div class="muted loading">Loading map…</div>`);
-    let busy = false;
-    const load = async () => {
-      if (busy) return; // never stack requests on a slow robot
-      busy = true;
+    // optional camera entity (e.g. MQTT Vacuum Camera), set in the integration
+    const camera = robot?.camera && this._hass.states[robot.camera] ? robot.camera : null;
+    const body = this._showModal(
+      `${robot?.name || ""} – Map`,
+      `${camera ? `<div class="view-switch">
+          <button class="on" data-view="camera"><ha-icon icon="mdi:cctv"></ha-icon>Camera</button>
+          <button data-view="map"><ha-icon icon="mdi:floor-plan"></ha-icon>Map</button></div>` : ""}
+        <div class="view" data-view-pane="camera" ${camera ? "" : "hidden"}>
+          <img class="cam" alt=""></div>
+        <div class="view" data-view-pane="map" ${camera ? "hidden" : ""}><div class="map-wrap"><canvas></canvas></div></div>
+        <div class="muted loading">Loading map…</div>`
+    );
+    const seconds = Number(this._state?.settings?.map_refresh) || DEFAULT_MAP_REFRESH_S;
+    let view = camera ? "camera" : "map";
+
+    // built-in map, re-fetched from Valetudo at each refresh
+    let mapBusy = false;
+    const loadMap = async () => {
+      if (mapBusy) return; // never stack requests on a slow robot
+      mapBusy = true;
       try {
         const map = await this._ws({ type: WS + "map", robot_id: robotId });
         if (!map || !body.isConnected) return;
@@ -836,12 +851,40 @@ class VacuumAssistantCard extends HTMLElement {
         });
         body.querySelector(".loading")?.remove();
       } finally {
-        busy = false;
+        mapBusy = false;
       }
     };
-    await load();
-    const seconds = Number(this._state?.settings?.map_refresh) || DEFAULT_MAP_REFRESH_S;
-    if (body.isConnected) this._mapTimer = setInterval(load, Math.max(1, seconds) * 1000);
+
+    // camera image, polled through HA's camera proxy (the camera draws its own path)
+    const img = body.querySelector("img.cam");
+    let camBusy = false;
+    const loadCam = () => {
+      const pic = this._hass.states[camera]?.attributes?.entity_picture;
+      if (camBusy || !pic) return;
+      camBusy = true;
+      img.src = `${pic}${pic.includes("?") ? "&" : "?"}_=${Date.now()}`;
+    };
+    if (camera) {
+      img.onload = () => {
+        camBusy = false;
+        body.querySelector(".loading")?.remove();
+      };
+      img.onerror = () => {
+        camBusy = false;
+      };
+    }
+
+    const refresh = () => (view === "camera" ? loadCam() : loadMap());
+    body.querySelector(".view-switch")?.addEventListener("click", (e) => {
+      const btn = e.composedPath().find((n) => n.dataset && n.dataset.view);
+      if (!btn || btn.dataset.view === view) return;
+      view = btn.dataset.view;
+      body.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
+      body.querySelectorAll("[data-view-pane]").forEach((p) => (p.hidden = p.dataset.viewPane !== view));
+      refresh();
+    });
+    await refresh();
+    if (body.isConnected) this._mapTimer = setInterval(refresh, Math.max(1, seconds) * 1000);
   }
 
   async _openStats(robotId) {
@@ -1290,6 +1333,11 @@ const EDITOR_CSS = `
 `;
 
 const MODAL_CSS = `
+  .view-switch { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 10px; overflow: hidden; margin-bottom: 10px; }
+  .view-switch button { border: none; background: none; padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px; }
+  .view-switch button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .view-switch ha-icon { --mdc-icon-size: 18px; }
+  img.cam { display: block; margin: 0 auto; max-width: 100%; max-height: 70vh; border-radius: 8px; }
   .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
            justify-content: center; z-index: 9999; padding: 16px;
            font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif));

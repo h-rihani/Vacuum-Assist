@@ -33,8 +33,11 @@ pick rooms / mode / passes on one card, and follow every robot with a live, lear
 2. Restart HA, then *Settings → Devices & services → Add integration → Vacuum Assistant*.
 3. *Configure → Add a robot*: pick the Valetudo vacuum entity; the Valetudo URL is read from the
    device info (editable; set username/password if Valetudo HTTP auth is on). You then map its segments.
-. Optional: *Configure → Rename a robot (alias)* to change the name shown for a robot on the card, in the
+4. Optional: *Configure → Rename a robot (alias)* to change the name shown for a robot on the card, in the
    panel and in notifications (empty = the HA entity name).
+5. Optional: *Configure → Set a robot's map camera* to show a camera entity (e.g. [MQTT Vacuum Camera](https://github.com/sca075/mqtt_vacuum_camera))
+   in the card's map popup, with a switch to the built-in map. Without a camera, the built-in
+   map is used (it shows the robot's path too).
 
 The card is loaded automatically (no Lovelace resource needed). Add it from the dashboard card picker
 and configure it in the visual editor (title, layout, robot rows on/off, a picture per robot, per-floor grids and tints), or in YAML:

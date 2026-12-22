@@ -362,6 +362,14 @@ class VacuumAssistantManager:
         self._changed()
         return alias
 
+    def set_robot_camera(self, robot_id: str, camera_entity: str | None) -> None:
+        """Optional camera entity (e.g. MQTT Vacuum Camera) shown as the robot's map."""
+        robot = self.robot(robot_id)
+        if robot is None:
+            raise HomeAssistantError("Unknown robot")
+        robot["camera_entity"] = camera_entity or None
+        self._changed()
+
     def remove_robot(self, robot_id: str) -> None:
         self.data["robots"] = [r for r in self.data["robots"] if r["id"] != robot_id]
         self.runtime.pop(robot_id, None)
@@ -1038,6 +1046,7 @@ class VacuumAssistantManager:
                     "model": rt.model if rt else None,
                     "modes": rt.modes if rt else [],
                     "max_passes": rt.max_iterations if rt else 1,
+                    "camera": robot.get("camera_entity"),
                     "busy": self.robot_busy(robot["id"]),
                     "job": job.public(now) if job else None,
                 }
