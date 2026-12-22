@@ -10,7 +10,7 @@ pick rooms / mode / passes on one card, and follow every robot with a live, lear
 - **Segment mapping** – several segments → one room, segment-only rooms, or unassigned. Map it in the
   options flow (dropdowns) or in the panel by clicking segments on the robot's map.
 - **Room icons** – preset household pictograms, any `mdi:` icon, or a custom image URL.
-- **Lovelace card** – rooms grouped by floor (automatic or custom per-floor grids with
+- **Lovelace card** – live map with the robot's path, rooms grouped by floor (automatic or custom per-floor grids with
   resizable area buttons, separate for mobile and desktop), mode (Vacuum / Mop / Vac+Mop / Vac→Mop), passes (1–3),
   Start, Pause/Resume, Stop & dock (all robots or one), map & statistics popups, robot pictures.
 - **Shared live state** – selection and running jobs are held by the integration and pushed to every

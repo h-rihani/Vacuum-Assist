@@ -110,7 +110,7 @@ function jobRemaining(job, store) {
 }
 
 /** Draw a normalized map. Returns a hit-tester (x, y) => segment|null. */
-function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
+function drawMap(canvas, map, { fill, label, selected, maxHeight = 520, path = true } = {}) {
   const [minx, miny, maxx, maxy] = map.bounds;
   const w = maxx - minx + 1;
   const h = maxy - miny + 1;
@@ -141,6 +141,31 @@ function drawMap(canvas, map, { fill, label, selected, maxHeight = 520 } = {}) {
     if (seg) runs(seg.runs, "rgba(255,255,255,0.45)");
   }
   runs(map.walls, "rgba(40,40,40,0.9)");
+
+  // robot path (already thinned by the integration)
+  if (path && map.paths?.length) {
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    const width = Math.max(1, Math.min(3, scale * 0.6));
+    const trace = () => {
+      ctx.beginPath();
+      for (const p of map.paths) {
+        if (p.length < 4) continue;
+        ctx.moveTo((p[0] - minx) * scale, (p[1] - miny) * scale);
+        for (let i = 2; i < p.length; i += 2) ctx.lineTo((p[i] - minx) * scale, (p[i + 1] - miny) * scale);
+      }
+    };
+    // dark outline first so the white line reads on light floors too
+    trace();
+    ctx.lineWidth = width + 1.5;
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.stroke();
+    ctx.lineWidth = width;
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.font = "600 12px sans-serif";
   ctx.textAlign = "center";
@@ -1577,6 +1602,7 @@ class VacuumAssistantPanel extends HTMLElement {
     const mapping = Object.fromEntries((robot?.segments || []).map((s) => [s.id, s.room_id]));
     const roomName = Object.fromEntries(this._cfg.rooms.map((r) => [r.id, r.name]));
     const hit = drawMap(canvas, this._map, {
+      path: false, // the path only clutters segment mapping
       fill: (seg) => (mapping[seg.id] ? roomColor(mapping[seg.id], 0.75) : "rgba(150,150,150,.55)"),
       label: (seg) => (mapping[seg.id] ? `${seg.name} → ${roomName[mapping[seg.id]]}` : seg.name),
       selected: this._selectedSeg,

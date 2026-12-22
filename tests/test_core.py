@@ -50,11 +50,13 @@ def test_map_normalize_legacy_pixels():
         "pixelSize": 5,
         "layers": [{"type": "segment", "pixels": [0, 0, 1, 0],
                     "metaData": {"segmentId": "16", "name": "Kitchen", "area": 50000}}],
-        "entities": [{"type": "robot_position", "points": [10, 5], "metaData": {"angle": 90}}],
+        "entities": [{"type": "robot_position", "points": [10, 5], "metaData": {"angle": 90}},
+                     {"type": "path", "points": [0, 0, 1, 1, 50, 0]}],
     }
     m = normalize_map(raw)
     assert m["segments"][0]["id"] == "16" and m["segments"][0]["area_m2"] == 5.0
     assert m["robot"] == {"x": 2.0, "y": 1.0, "angle": 90}
+    assert m["paths"] == [[0.0, 0.0, 10.0, 0.0]]  # sub-pixel step dropped, pixels / pixelSize
 
 
 def test_recharge_with_resumable_flag_is_not_counted():

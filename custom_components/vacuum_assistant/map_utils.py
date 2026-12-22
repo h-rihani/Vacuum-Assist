@@ -48,6 +48,41 @@ def _bounds_from_runs(runs: list[int]) -> tuple[int, int, int, int] | None:
     )
 
 
+MAX_PATH_POINTS = 2000
+MIN_PATH_STEP = 1.0  # map pixels; closer points add nothing visible
+
+
+def simplify_paths(paths: list[list[float]], max_points: int = MAX_PATH_POINTS) -> list[list[float]]:
+    """Thin the robot path(s) for drawing.
+
+    Drops points closer than MIN_PATH_STEP to the previous kept one, then, if
+    still too many, keeps every n-th point (always keeping each path's ends).
+    Output: flat ``[x, y, x, y, ...]`` lists in map pixels, rounded to 0.1.
+    """
+    thinned: list[list[tuple[float, float]]] = []
+    for flat in paths:
+        pts = [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
+        if not pts:
+            continue
+        kept = [pts[0]]
+        for x, y in pts[1:]:
+            lx, ly = kept[-1]
+            if (x - lx) ** 2 + (y - ly) ** 2 >= MIN_PATH_STEP**2:
+                kept.append((x, y))
+        if kept[-1] != pts[-1]:
+            kept.append(pts[-1])
+        thinned.append(kept)
+    total = sum(len(p) for p in thinned)
+    step = max(1, -(-total // max_points))  # ceil division
+    out = []
+    for pts in thinned:
+        sampled = pts[::step]
+        if sampled[-1] != pts[-1]:
+            sampled.append(pts[-1])
+        out.append([round(c, 1) for p in sampled for c in p])
+    return out
+
+
 def normalize_map(raw: dict) -> dict:
     """Simplify a Valetudo ``/robot/state/map`` payload."""
     pixel_size = raw.get("pixelSize") or 5
@@ -90,9 +125,13 @@ def normalize_map(raw: dict) -> dict:
             )
 
     robot = charger = None
+    paths: list[list[float]] = []
     for ent in raw.get("entities") or []:
         pts = ent.get("points") or []
         if len(pts) < 2:
+            continue
+        if ent.get("type") == "path":
+            paths.append([p / pixel_size for p in pts])
             continue
         pos = {"x": pts[0] / pixel_size, "y": pts[1] / pixel_size}
         if ent.get("type") == "robot_position":
@@ -110,6 +149,7 @@ def normalize_map(raw: dict) -> dict:
         "segments": segments,
         "robot": robot,
         "charger": charger,
+        "paths": simplify_paths(paths),
     }
 
 
