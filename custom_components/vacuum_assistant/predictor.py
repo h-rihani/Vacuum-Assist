@@ -35,6 +35,7 @@ class RunRecord:
     passes: int
     duration: float  # active seconds (paused/stuck time excluded)
     ts: float = 0.0
+    weight: float = 1.0  # < 1 for runs whose passes were guessed
 
     @classmethod
     def from_dict(cls, data: dict) -> "RunRecord":
@@ -44,6 +45,7 @@ class RunRecord:
             passes=int(data.get("passes", 1)),
             duration=float(data["duration"]),
             ts=float(data.get("ts", 0.0)),
+            weight=float(data.get("weight", 1.0)),
         )
 
 
@@ -98,20 +100,21 @@ def _fit_mode(
     n = len(room_ids) + 1
     ata = [[0.0] * n for _ in range(n)]
     aty = [0.0] * n
-    rows: list[tuple[list[float], float]] = []
+    rows: list[tuple[list[float], float, float]] = []
     for rec in records:
         row = [0.0] * n
         row[0] = 1.0
         f = pass_factor(rec.passes, k)
         for rid in rec.rooms:
             row[index[rid]] += f
-        rows.append((row, rec.duration))
+        w = rec.weight
+        rows.append((row, rec.duration, w))
         for i in range(n):
             if row[i]:
-                aty[i] += row[i] * rec.duration
+                aty[i] += w * row[i] * rec.duration
                 for j in range(n):
                     if row[j]:
-                        ata[i][j] += row[i] * row[j]
+                        ata[i][j] += w * row[i] * row[j]
     # ridge towards priors
     ata[0][0] += OVERHEAD_PRIOR_WEIGHT
     aty[0] += OVERHEAD_PRIOR_WEIGHT * overhead_prior
@@ -126,9 +129,9 @@ def _fit_mode(
     overhead = max(0.0, theta[0])
     rooms = {rid: max(MIN_ROOM_SECONDS, theta[index[rid]]) for rid in room_ids}
     sse = 0.0
-    for row, y in rows:
+    for row, y, w in rows:
         pred = overhead + sum(row[index[rid]] * rooms[rid] for rid in room_ids)
-        sse += (pred - y) ** 2
+        sse += w * (pred - y) ** 2
     return ModeModel(overhead=overhead, rooms=rooms, samples=len(records)), sse
 
 
@@ -183,3 +186,37 @@ def estimate(
         else:
             total += priors.get(rid, 600.0)
     return overhead + pass_factor(passes, k) * total, (mm.samples if mm else 0)
+
+
+PASS_GUESS_TOLERANCE = 0.25  # best guess must predict the duration within 25 %
+PASS_GUESS_MARGIN = 0.10  # ...and beat the runner-up by at least 10 points
+
+
+def infer_passes(
+    model: RobotModel | None,
+    rooms: list[str],
+    mode: str,
+    duration: float,
+    priors: dict[str, float],
+    overhead_prior: float,
+    default_k: float,
+    max_passes: int = 3,
+) -> int | None:
+    """Guess how many passes a run made from its duration.
+
+    Used for runs started outside Vacuum Assistant (Valetudo doesn't report
+    the pass count). Returns None when no guess is clearly right.
+    """
+    if duration <= 0 or not rooms:
+        return None
+    errors = []
+    for n in range(1, max_passes + 1):
+        predicted, _ = estimate(model, rooms, mode, n, priors, overhead_prior, default_k)
+        if predicted > 0:
+            errors.append((abs(duration - predicted) / predicted, n))
+    errors.sort()
+    if not errors or errors[0][0] > PASS_GUESS_TOLERANCE:
+        return None
+    if len(errors) > 1 and errors[1][0] - errors[0][0] < PASS_GUESS_MARGIN:
+        return None
+    return errors[0][1]

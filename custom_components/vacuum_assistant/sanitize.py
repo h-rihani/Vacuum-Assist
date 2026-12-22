@@ -143,6 +143,8 @@ def sanitize_history(raw: Any) -> tuple[dict[str, list[dict]], int]:
                 and rec.get("passes") in (1, 2, 3)
                 and _num_or_none(rec.get("duration")) is not None
                 and rec["duration"] > 0
+                and _num_or_none(rec.get("weight", 1)) is not None
+                and 0 < rec.get("weight", 1) <= 1
             ):
                 good.append(rec)
             else:

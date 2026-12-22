@@ -121,6 +121,8 @@ def normalize_map(raw: dict) -> dict:
                     "cx": cx,
                     "cy": cy,
                     "area_m2": round(area_cm2 / 10000, 2),
+                    # segments selected for the running cleanup (Roborock, Dreame)
+                    "active": bool(meta.get("active")),
                 }
             )
 

@@ -104,6 +104,7 @@ function getStore(hass) {
 
 function jobRemaining(job, store) {
   if (!job) return 0;
+  if (job.remaining == null) return null; // nothing to estimate (e.g. zone clean from Valetudo)
   if (!COUNTING_PHASES.includes(job.phase)) return job.remaining;
   const nowSrv = (Date.now() + store.offset) / 1000;
   return Math.max(0, job.remaining - (nowSrv - job.as_of));
@@ -512,7 +513,9 @@ class VacuumAssistantCard extends HTMLElement {
     if (!this._state) return;
     this.shadowRoot.querySelectorAll("[data-countdown]").forEach((el) => {
       const robot = this._robot(el.dataset.countdown);
-      if (robot?.job) el.textContent = fmtClock(jobRemaining(robot.job, this._store));
+      if (!robot?.job) return;
+      const left = jobRemaining(robot.job, this._store);
+      el.textContent = left == null ? "" : fmtClock(left);
     });
     // Progress bars live here (not in the HTML) so server pushes during a job
     // don't change the markup and trigger a full re-render.
@@ -520,6 +523,10 @@ class VacuumAssistantCard extends HTMLElement {
       const job = this._robot(el.dataset.bar)?.job;
       if (!job) return;
       let pct;
+      if (job.progress == null && !job.predicted) {
+        el.style.width = "0%"; // no estimate: empty bar
+        return;
+      }
       if (job.progress != null) {
         pct = job.progress * 100;
       } else {
@@ -531,7 +538,8 @@ class VacuumAssistantCard extends HTMLElement {
     });
     const total = this.shadowRoot.querySelector("[data-total-countdown]");
     if (total) {
-      const max = Math.max(0, ...this._state.robots.filter((r) => r.job).map((r) => jobRemaining(r.job, this._store)));
+      const left = this._state.robots.filter((r) => r.job).map((r) => jobRemaining(r.job, this._store));
+      const max = Math.max(0, ...left.filter((x) => x != null));
       total.textContent = fmtClock(max);
     }
   }
@@ -704,7 +712,12 @@ class VacuumAssistantCard extends HTMLElement {
               <span class="countdown" data-countdown="${esc(r.id)}"></span>
             </div>
             <div class="bar"><div data-bar="${esc(r.id)}"></div></div>
-            <div class="muted">${job.rooms.map((x) => esc(roomName[x] || "?")).join(", ")} · ${esc(MODE_LABEL[job.mode] || job.mode)} · ${job.passes}×${pct != null ? ` · ${pct}%` : ""}</div>
+            ${job.source === "valetudo" ? `<div class="origin"><ha-icon icon="mdi:open-in-app"></ha-icon>Started in Valetudo</div>` : ""}
+            <div class="muted">${
+              job.rooms.length
+                ? job.rooms.map((x) => esc(roomName[x] || "?")).join(", ")
+                : job.kind === "zone" ? "Zone / spot cleanup" : "Unmapped area"
+            } · ${esc(MODE_LABEL[job.mode] || job.mode)}${job.rooms.length ? ` · ${job.passes_guessed ? "≈ " : ""}${job.passes}×` : ""}${pct != null ? ` · ${pct}%` : ""}</div>
             <div class="job-actions">
               <button class="btn" data-action="${paused ? "resume" : "pause"}" data-id="${esc(r.id)}">
                 <ha-icon icon="${paused ? "mdi:play" : "mdi:pause"}"></ha-icon>${paused ? "Resume" : "Pause"}</button>
@@ -845,7 +858,7 @@ class VacuumAssistantCard extends HTMLElement {
     const hist = (st.history || [])
       .map(
         (h) => `<tr><td>${new Date(h.ts * 1000).toLocaleString()}</td><td>${esc(h.room_names.join(", "))}</td>
-          <td>${esc(MODE_LABEL[h.mode] || h.mode)} ${h.passes}×</td><td>${fmtDuration(h.duration)}</td>
+          <td>${esc(MODE_LABEL[h.mode] || h.mode)} ${h.source === "valetudo" ? "≈ " : ""}${h.passes}×${h.source === "valetudo" ? ' <span class="muted" title="Started in Valetudo; passes guessed">(Valetudo)</span>' : ""}</td><td>${fmtDuration(h.duration)}</td>
           <td class="muted">${fmtDuration(h.predicted)}</td></tr>`
       )
       .join("");
@@ -1394,6 +1407,9 @@ const CARD_CSS = `
   .robot-name { font-weight: 500; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
   .job { margin-top: 8px; }
+  .origin { display: inline-flex; align-items: center; gap: 4px; font-size: .75em; color: var(--secondary-text-color);
+            border: 1px solid var(--divider-color); border-radius: 999px; padding: 1px 8px; margin: 2px 0; }
+  .origin ha-icon { --mdc-icon-size: 14px; }
   .job-line { display: flex; justify-content: space-between; align-items: baseline; }
   .phase { font-weight: 500; }
   .job.stuck .phase { color: var(--error-color, #db4437); }

@@ -106,3 +106,12 @@ def test_sanitize_drops_broken_entries_instead_of_failing():
     history, dropped = sanitize_history({"r": [{"rooms": ["k"], "mode": "vacuum", "passes": 1,
                                                 "duration": 600}, {"duration": "x"}]})
     assert len(history["r"]) == 1 and dropped == 1
+
+
+def test_infer_passes_for_runs_started_in_valetudo():
+    from custom_components.vacuum_assistant.predictor import infer_passes
+
+    # priors only: 1 pass = 100 + 600 s, 2 passes = 100 + 1.95 * 600 s
+    assert infer_passes(None, ["A"], "vacuum", 1250, {"A": 600}, 100, 0.95) == 2
+    assert infer_passes(None, ["A"], "vacuum", 720, {"A": 600}, 100, 0.95) == 1
+    assert infer_passes(None, ["A"], "vacuum", 5000, {"A": 600}, 100, 0.95) is None  # fits nothing

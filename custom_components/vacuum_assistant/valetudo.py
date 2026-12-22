@@ -122,9 +122,9 @@ def stat_value(stats: list[dict] | None, kind: str) -> float | None:
 
 
 def parse_attributes(attrs: list[dict] | None) -> dict:
-    """Extract status value/flag, battery level and dock status from
+    """Extract status value/flag, battery level, dock status and operation mode from
     ``/robot/state/attributes``."""
-    out: dict = {"value": None, "flag": None, "battery": None, "dock": None}
+    out: dict = {"value": None, "flag": None, "battery": None, "dock": None, "mode": None}
     if not isinstance(attrs, list):
         return out
     for attr in attrs:
@@ -139,6 +139,12 @@ def parse_attributes(attrs: list[dict] | None) -> dict:
             out["battery"] = level if isinstance(level, (int, float)) else None
         elif cls == "DockStatusStateAttribute" and out["dock"] is None:
             out["dock"] = attr.get("value")
+        elif (
+            cls == "PresetSelectionStateAttribute"
+            and attr.get("type") == "operation_mode"
+            and out["mode"] is None
+        ):
+            out["mode"] = attr.get("value")
     return out
 
 

@@ -69,6 +69,7 @@ _LOGGER = logging.getLogger(__name__)
 
 BUSY_STATES = (STATE_CLEANING, STATE_RETURNING, STATE_PAUSED, STATE_ERROR)
 STATUS_TIMEOUT = 5  # seconds, for the frequent status polls
+EXTERNAL_RUN_WEIGHT = 0.5  # learned runs started in Valetudo (passes were guessed)
 MAX_HISTORY_PER_ROBOT = 200
 
 
@@ -110,6 +111,8 @@ class VacuumAssistantManager:
         self._refit_running: set[str] = set()
         self._refit_dirty: set[str] = set()
         self._tick_running = False
+        self._starting: set[str] = set()
+        self._adopting: set[str] = set()
         self._sync_locks: dict[str, asyncio.Lock] = {}
 
     # ======================================================================
@@ -556,6 +559,17 @@ class VacuumAssistantManager:
         return started
 
     async def _async_start_robot(self, robot_id: str, plan: dict, requested_mode: str) -> None:
+        # while starting, the robot may report "cleaning" before our job exists:
+        # don't mistake it for a cleanup started in Valetudo
+        self._starting.add(robot_id)
+        try:
+            await self._async_start_robot_inner(robot_id, plan, requested_mode)
+        finally:
+            self._starting.discard(robot_id)
+
+    async def _async_start_robot_inner(
+        self, robot_id: str, plan: dict, requested_mode: str
+    ) -> None:
         rt = self.runtime[robot_id]
         rooms = sorted(plan["rooms"], key=lambda r: (self.room(r) or {}).get("order", 0))
         segments = [s for room_id in rooms for s in self.room_segments(robot_id, room_id)]
@@ -631,10 +645,13 @@ class VacuumAssistantManager:
         robot = next((r for r in self.data["robots"] if r["entity_id"] == entity_id), None)
         if robot is None or new_state is None:
             return
-        if robot["id"] in self.jobs and (old_state is None or old_state.state != new_state.state):
+        changed = old_state is None or old_state.state != new_state.state
+        if robot["id"] in self.jobs and changed:
             self.hass.async_create_task(self._async_sync_job(robot["id"], notify=True))
-        else:
-            self.notify()
+            return
+        if changed and new_state.state == STATE_CLEANING:
+            self.hass.async_create_task(self._async_maybe_adopt(robot["id"]))
+        self.notify()
 
     async def _async_sync_job(self, robot_id: str, notify: bool = False) -> None:
         """Feed the job with the robot's real status.
@@ -664,6 +681,8 @@ class VacuumAssistantManager:
             except ValetudoError:
                 pass
         ha_state = self.hass.states.get(robot["entity_id"])
+        if job.source == "valetudo":
+            self._update_external_estimate(job)
         state = ha_state.state if ha_state else None
         battery = ha_state.attributes.get("battery_level") if ha_state else None
         resumable: bool | None = None
@@ -733,6 +752,10 @@ class VacuumAssistantManager:
         if now - self._last_refresh > REFRESH_INTERVAL and not self.jobs:
             await self.async_refresh_robots()
         grace = float(self.data["settings"].get("completion_grace", DEFAULT_COMPLETION_GRACE))
+        for robot in self.data["robots"]:
+            st = self.hass.states.get(robot["entity_id"])
+            if robot["id"] not in self.jobs and st is not None and st.state == STATE_CLEANING:
+                await self._async_maybe_adopt(robot["id"])
         jobs = list(self.jobs.items())
         # robots are polled in parallel; one slow robot doesn't delay the others
         await asyncio.gather(*(self._async_sync_job(rid) for rid, _ in jobs), return_exceptions=True)
@@ -758,24 +781,170 @@ class VacuumAssistantManager:
                 "Run on %s not recorded (%s)", job.robot_id, job.invalid_reason or "incomplete"
             )
             return
+        passes, weight = job.passes, 1.0
+        if job.source == "valetudo":
+            # started outside Vacuum Assistant: learn only from fully known
+            # rooms, with the passes inferred from the duration, at half weight
+            if not job.learnable:
+                _LOGGER.info("Run on %s not recorded (rooms not fully known)", job.robot_id)
+                return
+            guess = predictor.infer_passes(
+                self.models.get(job.robot_id),
+                job.rooms,
+                job.mode,
+                job.duration or 0,
+                self._priors(job.robot_id, job.mode),
+                DEFAULT_OVERHEAD_SECONDS,
+                DEFAULT_PASS_FACTOR,
+            )
+            if guess is None:
+                _LOGGER.info("Run on %s not recorded (pass count unclear)", job.robot_id)
+                return
+            passes, weight = guess, EXTERNAL_RUN_WEIGHT
         records = self.history.setdefault(job.robot_id, [])
         records.append(
             {
                 "ts": job.created_at,
                 "rooms": job.rooms,
                 "mode": job.mode,
-                "passes": job.passes,
+                "passes": passes,
                 "duration": round(job.duration or 0),
                 "predicted": round(job.predicted),
                 "area_m2": job.area_m2,
                 "stuck_seconds": round(job.stuck_seconds),
                 "paused_seconds": round(job.paused_seconds),
                 "charging_seconds": round(job.charging_seconds),
+                "source": job.source,
+                "weight": weight,
             }
         )
         del records[:-MAX_HISTORY_PER_ROBOT]
         self._save_history()
         self._schedule_refit(job.robot_id)
+
+    # ======================================================================
+    # runs started outside Vacuum Assistant (Valetudo UI / app)
+    # ======================================================================
+    async def _async_maybe_adopt(self, robot_id: str) -> None:
+        """Track a cleanup we didn't start as a job, so every card shows it.
+
+        Rooms come from the segments Valetudo marks active (segment cleanup)
+        or from all segments (full cleanup). Zone/spot cleanups get a job
+        without rooms (status and controls, no countdown, never learned).
+        Valetudo doesn't report passes: we start from the passes usually used
+        for those rooms and correct them from the cleaned area.
+        """
+        if robot_id in self.jobs or robot_id in self._starting or robot_id in self._adopting:
+            return
+        robot = self.robot(robot_id)
+        rt = self.runtime.get(robot_id)
+        if robot is None or rt is None:
+            return
+        self._adopting.add(robot_id)
+        try:
+            try:
+                status = parse_attributes(await rt.client.state_attributes(timeout=STATUS_TIMEOUT))
+            except ValetudoError:
+                return
+            if status["value"] != STATE_CLEANING:
+                return  # moving to a target, manual control, ...
+            flag = status["flag"] or "none"
+            kind = {"segment": "segment", "none": "full"}.get(flag, "zone")
+
+            cleaned: list[dict] = []
+            if kind != "zone":
+                try:
+                    raw_map = await rt.client.map()
+                    segs = (await self.hass.async_add_executor_job(normalize_map, raw_map))["segments"]
+                except (ValetudoError, ValueError, TypeError, KeyError):
+                    segs = []
+                cleaned = [s for s in segs if s["active"]] if kind == "segment" else segs
+                if not cleaned:
+                    kind = "zone"  # can't tell which rooms
+
+            seg_map = robot["segment_map"]
+            rooms = list(dict.fromkeys(seg_map[s["id"]] for s in cleaned if s["id"] in seg_map))
+            rooms.sort(key=lambda r: (self.room(r) or {}).get("order", 0))
+            all_mapped = bool(cleaned) and all(s["id"] in seg_map for s in cleaned)
+            areas = [s.get("area_m2") for s in cleaned]
+            pass_area = sum(areas) if areas and all(areas) else None
+
+            mode = status["mode"] if status["mode"] in MODES else MODE_VACUUM
+            passes = self._usual_passes(robot_id, rooms)
+            elapsed = 0.0
+            area_now = None
+            if CAP_CURRENT_STATS in rt.capabilities:
+                try:
+                    stats = await rt.client.current_stats(timeout=STATUS_TIMEOUT)
+                    elapsed = stat_value(stats, "time") or 0.0
+                    area = stat_value(stats, "area")
+                    area_now = area / 10000 if area is not None else None
+                except ValetudoError:
+                    pass
+
+            if robot_id in self.jobs or robot_id in self._starting:
+                return  # our own start won the race
+            now = time.time()
+            job = Job(
+                robot_id=robot_id,
+                rooms=rooms,
+                segments=[s["id"] for s in cleaned],
+                requested_mode=mode,
+                mode=mode,
+                passes=passes,
+                predicted=0.0,
+                expected_area_m2=None,
+                created_at=now - elapsed,
+                source="valetudo",
+                kind=kind,
+                learnable=kind in ("segment", "full") and bool(rooms) and all_mapped,
+                passes_guessed=True,
+                pass_area_m2=pass_area,
+            )
+            job.seen_cleaning = True
+            job.phase = "active"
+            job.phase_since = now
+            job.active_seconds = elapsed
+            job.update_area(area_now)
+            self._update_external_estimate(job)
+            self.jobs[robot_id] = job
+            _LOGGER.info(
+                "Tracking %s cleanup started outside Vacuum Assistant on %s (%s room(s))",
+                kind, robot["name"], len(rooms),
+            )
+            self._save()
+            self.notify()
+        finally:
+            self._adopting.discard(robot_id)
+
+    def _usual_passes(self, robot_id: str, rooms: list[str]) -> int:
+        """Most common pass count in past runs that included any of these rooms."""
+        wanted = set(rooms)
+        counts: dict[int, int] = {}
+        for rec in self.history.get(robot_id, []):
+            if wanted & set(rec["rooms"]):
+                counts[rec["passes"]] = counts.get(rec["passes"], 0) + 1
+        return max(counts, key=lambda p: (counts[p], -p)) if counts else 1
+
+    def _update_external_estimate(self, job: Job) -> None:
+        """Raise the guessed passes when the cleaned area shows more passes,
+        then refresh the prediction and the expected area."""
+        factor = 2 if job.mode == MODE_VACUUM_THEN_MOP else 1
+        if job.pass_area_m2 and job.area_m2:
+            while job.passes < 3 and job.area_m2 > job.passes * job.pass_area_m2 * factor * 1.1:
+                job.passes += 1
+        if job.rooms:
+            job.predicted, _ = predictor.estimate(
+                self.models.get(job.robot_id),
+                job.rooms,
+                job.mode,
+                job.passes,
+                self._priors(job.robot_id, job.mode),
+                DEFAULT_OVERHEAD_SECONDS,
+                DEFAULT_PASS_FACTOR,
+            )
+        if job.pass_area_m2:
+            job.expected_area_m2 = job.pass_area_m2 * job.passes * factor
 
     # ======================================================================
     # prediction

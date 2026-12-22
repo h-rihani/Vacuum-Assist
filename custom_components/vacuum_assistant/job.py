@@ -73,6 +73,12 @@ class Job:
     full_since: float | None = None
     area_m2: float | None = None
     invalid_reason: str | None = None
+    # runs started outside Vacuum Assistant (e.g. from Valetudo's UI)
+    source: str = "vacuum_assistant"  # or "valetudo"
+    kind: str = "segment"  # segment | full | zone (zone/spot: rooms unknown)
+    learnable: bool = True  # may be recorded in the history
+    passes_guessed: bool = False
+    pass_area_m2: float | None = None  # area of one pass, for live pass bumps
 
     def __post_init__(self) -> None:
         if not self.phase_since:
@@ -227,7 +233,9 @@ class Job:
             return None
         return max(0.0, min(0.99, self.area_m2 / self.expected_area_m2))
 
-    def remaining(self, now: float) -> float:
+    def remaining(self, now: float) -> float | None:
+        if self.predicted <= 0:
+            return None  # nothing to estimate (e.g. zone clean started in Valetudo)
         if self.phase == "finishing":
             return 0.0
         active = self.active_now(now)
@@ -250,9 +258,12 @@ class Job:
             "phase": self.phase,
             "predicted": round(self.predicted),
             "active_seconds": round(self.active_now(now)),
-            "remaining": round(self.remaining(now)),
+            "remaining": None if (r := self.remaining(now)) is None else round(r),
             "progress": self.progress(),
             "area_m2": self.area_m2,
             "started_at": self.created_at,
             "as_of": now,
+            "source": self.source,
+            "kind": self.kind,
+            "passes_guessed": self.passes_guessed,
         }
